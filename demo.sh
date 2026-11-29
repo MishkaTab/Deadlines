@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 python3 -c 'import sys; sys.exit("Python 3.11 or later is required") if sys.version_info < (3,11) else None'
-if ! command -v npm >/dev/null || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' 2>/dev/null; then
+if ! command -v npm >/dev/null || ! node -e 'const [major,minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || major === 22 && minor >= 13 ? 0 : 1)' 2>/dev/null; then
   # Keep a verified Node distribution inside this checkout on hosts without npm.
   node_version=v22.17.1
   case "$(uname -s)" in Darwin) platform=darwin ;; Linux) platform=linux ;; *) echo "Install Node.js 22.13+ with npm"; exit 1 ;; esac

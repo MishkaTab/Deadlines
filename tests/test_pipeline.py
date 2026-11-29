@@ -198,3 +198,28 @@ def test_fresh_migrations_and_seed_are_repeatable(browser):
         assert cur.fetchone()["n"] == len(
             list((PACKETS.parent / "server" / "migrations").glob("*.sql"))
         )
+
+
+def test_uncertain_edit_requires_explicit_identity_decision(browser):
+    r = browser()
+    original = fixture("structured")
+    original["channel_post"]["text"] = (
+        "Физика | Отчёт | 04.12.2026\nФизика | Доклад | 05.12.2026"
+    )
+    send(r, original)
+    edit = fixture("edit")
+    edit["edited_channel_post"]["text"] = "Физика | Новый вариант | 06.12.2026"
+    assert send(r, edit) == "review"
+    draft = r.get("/api/review").json()[-1]
+    assert draft["has_existing"]
+    url = f"/api/review/{draft['id']}/publish"
+    assert r.post(url, json={"tasks": draft["fields"]}).status_code == 422
+    prior = [t for t in tasks(r) if t["message_id"] == 701]
+    fields = {
+        **draft["fields"][0],
+        "target": prior[0]["id"],
+        "revision": prior[0]["revision"],
+    }
+    assert r.post(url, json={"tasks": [fields]}).status_code == 200
+    after = [t for t in tasks(r) if t["message_id"] == 701]
+    assert {t["id"] for t in prior} == {t["id"] for t in after}

@@ -15,6 +15,7 @@ class TaskFields(BaseModel):
     description: str = Field(default="", max_length=10000)
     due_date: date
     due_time: time | None = None
+    new_task: bool = False
     target: int | None = None
     revision: int | None = None
 

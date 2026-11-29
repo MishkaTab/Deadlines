@@ -29,7 +29,8 @@ function Editor({
   function edit(i: number, patch: Partial<Fields & { selected: boolean }>) {
     setRows((prev) => prev.map((v, j) => (i === j ? { ...v, ...patch } : v)));
   }
-  function link(i: number, id: number) {
+  function link(i: number, choice: string) {
+    const id = Number(choice);
     const task = data.tasks.find((t) => t.id === id);
     edit(
       i,
@@ -38,10 +39,10 @@ function Editor({
             target: id,
             revision: task.revision,
             subject: data.subjects.find((s) => s.id === task.subject_id)!.name,
-            title: task.title,
-            description: task.description,
+            title: draft.has_existing ? rows[i].title : task.title,
+            description: draft.has_existing ? rows[i].description : task.description,
           }
-        : { target: null, revision: null },
+        : { target: null, revision: null, new_task: choice === 'new' },
     );
   }
   async function save(dismiss = false) {
@@ -56,6 +57,7 @@ function Editor({
           description: r.description,
           due_date: r.due_date,
           due_time: r.due_time || null,
+          new_task: Boolean(r.new_task),
           target: r.target,
           revision: r.revision,
         }));
@@ -118,8 +120,16 @@ function Editor({
             <div className="fields" inert={!row.selected}>
               <label>
                 Связать с заданием
-                <select value={row.target || ''} onChange={(e) => link(i, Number(e.target.value))}>
-                  <option value="">Новое задание</option>
+                <select
+                  value={row.target ?? (row.new_task || !draft.has_existing ? 'new' : '')}
+                  onChange={(e) => link(i, e.target.value)}
+                >
+                  {draft.has_existing && (
+                    <option value="" disabled>
+                      Выберите задание или действие
+                    </option>
+                  )}
+                  <option value="new">Новое задание</option>
                   {data.tasks.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.title}

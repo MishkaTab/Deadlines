@@ -42,11 +42,13 @@ export interface Fields {
   description: string;
   due_date: string;
   due_time: string | null;
+  new_task?: boolean;
   target: number | null;
   revision: number | null;
 }
 export interface Draft {
   id: number;
+  has_existing: boolean;
   fields: Fields[];
   reason: string;
   body: string;

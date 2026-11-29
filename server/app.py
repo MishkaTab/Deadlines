@@ -186,7 +186,9 @@ def queue(request: Request):
     with db() as cur:
         me = member(cur, request, True)
         cur.execute(
-            """SELECT d.id,d.fields,d.reason,m.body,m.sent_at,m.link,m.message_id,s.label FROM review_drafts d
+            """SELECT d.id,d.fields,d.reason,m.body,m.sent_at,m.link,m.message_id,s.label,
+            EXISTS(SELECT 1 FROM message_tasks mt WHERE mt.message_id=m.id) AS has_existing
+            FROM review_drafts d
             JOIN messages m ON m.id=d.message_id JOIN sources s ON s.id=m.source_id
             WHERE d.group_id=%s AND d.status='pending' ORDER BY d.id""",
             (me["group_id"],),
@@ -220,6 +222,16 @@ def pending(cur, request, draft):
 def approve(draft: int, body: Approval, request: Request):
     with db() as cur:
         group, message = pending(cur, request, draft)
+        if any(t.target is None and not t.new_task for t in body.tasks):
+            cur.execute(
+                "SELECT 1 FROM message_tasks WHERE group_id=%s AND message_id=%s LIMIT 1",
+                (group, message),
+            )
+            if cur.fetchone():
+                raise HTTPException(
+                    422,
+                    "Свяжите строку с опубликованным заданием или явно выберите «Новое задание».",
+                )
         publish(cur, group, message, body.tasks)
         cur.execute("UPDATE review_drafts SET status='published' WHERE id=%s", (draft,))
     return {"ok": True}
