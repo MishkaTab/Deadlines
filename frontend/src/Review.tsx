@@ -12,6 +12,16 @@ const blank: Fields = {
   revision: null,
 };
 
+function isoDate(value: string) {
+  const parts = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(value.trim());
+  if (!parts) return null;
+  const iso = [parts[3], parts[2], parts[1]].join('-');
+  const parsed = new Date(iso + 'T12:00:00Z');
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === iso
+    ? iso
+    : null;
+}
+
 function Editor({
   draft,
   data,
@@ -22,7 +32,11 @@ function Editor({
   finished: (message: string) => void;
 }) {
   const [rows, setRows] = useState(() =>
-    (draft.fields.length ? draft.fields : [blank]).map((f) => ({ ...f, selected: true })),
+    (draft.fields.length ? draft.fields : [blank]).map((f) => ({
+      ...f,
+      due_date: f.due_date.split('-').reverse().join('.'),
+      selected: true,
+    })),
   );
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
@@ -46,6 +60,23 @@ function Editor({
     );
   }
   async function save(dismiss = false) {
+    if (!dismiss) {
+      for (const [i, row] of rows.entries()) {
+        if (!row.selected) continue;
+        const fieldError =
+          !row.title.trim() || !row.subject.trim()
+            ? 'заполните название и предмет.'
+            : !isoDate(row.due_date)
+              ? 'введите дату в формате ДД.ММ.ГГГГ.'
+              : row.due_time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.due_time)
+                ? 'укажите время в формате ЧЧ:ММ.'
+                : '';
+        if (fieldError) {
+          setError('Задание ' + (i + 1) + ': ' + fieldError);
+          return;
+        }
+      }
+    }
     setBusy(true);
     setError('');
     try {
@@ -55,7 +86,7 @@ function Editor({
           title: r.title,
           subject: r.subject,
           description: r.description,
-          due_date: r.due_date,
+          due_date: isoDate(r.due_date),
           due_time: r.due_time || null,
           new_task: Boolean(r.new_task),
           target: r.target,
@@ -166,7 +197,9 @@ function Editor({
                 <label>
                   Дата сдачи
                   <input
-                    type="date"
+                    type="text"
+                    placeholder="ДД.ММ.ГГГГ"
+                    maxLength={10}
                     value={row.due_date}
                     onChange={(e) => edit(i, { due_date: e.target.value })}
                   />
@@ -174,7 +207,9 @@ function Editor({
                 <label>
                   Время, если указано
                   <input
-                    type="time"
+                    type="text"
+                    placeholder="ЧЧ:ММ"
+                    maxLength={5}
                     value={row.due_time || ''}
                     onChange={(e) => edit(i, { due_time: e.target.value || null })}
                   />
