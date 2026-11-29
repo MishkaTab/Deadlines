@@ -1,0 +1,127 @@
+# сроки
+
+A Russian-language assignment dashboard for a university study group. Students share published deadlines and keep personal completion records. Reviewers turn Telegram announcements into assignments and resolve deadline changes.
+
+## Start the local demo
+
+From this directory, run:
+
+```sh
+./demo.sh
+```
+
+Open [the dashboard](http://127.0.0.1:8017/). The first visit signs in as **Алина Морозова**, the demo reviewer. The seed uses the current Moscow date and week. Click the profile at the bottom of the sidebar (the avatar on mobile) to switch to **Анна Лебедева** or **Иван Соколов**. Sign-out returns to a profile chooser.
+
+The script runs on macOS or Linux with Bash, Python 3.11+, curl, tar and internet access for the first installation. It creates a Python virtual environment, installs the locked frontend dependencies, builds React, and serves the application with FastAPI. It uses Node.js 22.13+ with npm when available. Otherwise it downloads a checksum-verified Node distribution into the checkout. No global software installation or Telegram credentials are required.
+
+Local demo storage uses **PGlite**, a WebAssembly distribution of PostgreSQL, in `.runtime/db`. FastAPI connects over a private Unix socket. Demo transactions are serialized for PGlite’s single backend. The Docker deployment uses a regular PostgreSQL server and native transaction locking. Both run the same SQL migrations and application code. Stop with Ctrl+C. Rerun the script to resume, or use `SROKI_RUNTIME=.runtime/second-demo PORT=8018 ./demo.sh` for a separate fresh cohort. After installation, `npm run demo` starts the existing build if Node and npm are on your PATH.
+
+### Try Telegram → dashboard
+
+1. In **Задания из Telegram**, choose **Новое задание** twice. Search for **Самостоятельная: ряды**. There is one assignment.
+2. Choose **Перенос срока** in the same panel. The task moves from **Ближайшие 7 дней** to **Позже**. Open its details to see the previous deadline. The new deadline is date-only.
+3. Choose **На проверку** and open **Очередь проверки**. Locate the announcement about a database schema and a report. Edit the first task, select **Добавить задание**, fill the second task, set each date and leave unknown times blank. **Опубликовать выбранные** publishes the checked tasks together and resolves the draft. **Отклонить** dismisses it. The example also works with just one task selected.
+4. To apply a separate rescheduling notice, choose the existing assignment in **Связать с заданием**, confirm the revised date/time and publish. Other tasks in the source message retain their previously published state.
+5. Switch to Анна, complete a task due this week and check **Выполненные**. Switch to Иван to see the same assignment still open. The toast offers **Отменить** immediately. The completed view and details let a student reopen it later.
+
+The three canned updates are stable across replays and use dates relative to the seed. Arbitrary local Bot API fixtures can be posted by a signed-in demo reviewer through the same parser:
+
+```sh
+base=http://127.0.0.1:8017
+jar=$(mktemp)
+curl -fsS -c "$jar" -X POST -H 'X-Sroki-Request: 1' "$base/api/demo/login/reviewer"
+curl -fsS -b "$jar" -H 'X-Sroki-Request: 1' -H 'Content-Type: application/json' \
+  --data-binary @fixtures/structured.json "$base/api/demo/ingest"
+rm "$jar"
+```
+
+Raw files retain their literal dates. The panel and the corresponding JSON fixture share a Telegram update ID, so replaying both is idempotent. Use a separate demo runtime to start with a fresh message history.
+
+## Docker with PostgreSQL
+
+With Docker running and Docker Compose v2.24+ installed:
+
+```sh
+docker compose up --build
+```
+
+Open [localhost on port 8017](http://127.0.0.1:8017/). The application waits for PostgreSQL 17, runs versioned migrations under a transaction lock, and seeds demo data once. The database persists in the Compose data volume. It accepts local connections on a socket shared only with the app container. The web port binds to loopback. Use `docker compose down` to stop while retaining data.
+
+## Connect a real Telegram group
+
+Use a separate deployment/database for real students. The app can connect to an existing PostgreSQL database using `DATABASE_URL`. The database role needs schema migration and row access in the app’s dedicated schema. Run one bot configuration per deployment.
+
+1. Create the bot in BotFather. Under the bot’s **Login Widget** settings, register your HTTPS origin and its exact callback URL, `https://YOUR_HOST/api/auth/callback`. Obtain the OIDC client ID and client secret, and keep the default RS256 signing algorithm. Configure an HTTPS reverse proxy to the FastAPI service on port 8017. Avoid logging callback query strings or webhook headers at the proxy. [Telegram Login and OIDC](https://core.telegram.org/bots/telegram-login)
+2. Copy `.env.example` to `.env` for Compose, or inject variables through your host’s secret manager. Set `APP_ENV=production`, `APP_MODE=connected`, `PUBLIC_ORIGIN` (HTTPS origin without a path), `TELEGRAM_CLIENT_ID`, `TELEGRAM_CLIENT_SECRET`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_WEBHOOK_SECRET`. Generate the webhook secret with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep these values on the server. Recreate the app container after configuration changes.
+3. Add the bot to the source group. For ordinary group announcements, make the bot an administrator or disable group privacy in BotFather and re-add it as needed. For channels, add it to the channel with access to posts. A privacy-enabled regular group bot receives a limited set of commands, replies and service updates. Plan around new deliveries after setup. Bots do not provide a historical chat import. [Telegram bot visibility FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
+4. Provision the study group, the first reviewer, the students and the allowed source. Set the shell variables below to actual numeric Telegram **user IDs** and a numeric source **chat ID** obtained from your group's Telegram administration or a legitimate Bot API update. Use a different group name from the demo when sharing a development database.
+
+```sh
+docker compose exec app python -m server.admin group 'ИВТ-2-26' --timezone Europe/Moscow
+docker compose exec app python -m server.admin member 'ИВТ-2-26' "$REVIEWER_TELEGRAM_ID" 'Мария Иванова' reviewer
+docker compose exec app python -m server.admin member 'ИВТ-2-26' "$STUDENT_TELEGRAM_ID" 'Никита Петров' student
+docker compose exec app python -m server.admin source 'ИВТ-2-26' "$SOURCE_CHAT_ID" 'Объявления группы'
+docker compose exec app python -m server.admin webhook
+```
+
+The owner CLI runs on the server; there is no public endpoint for granting membership. Re-running the member command updates the name and role. Each source chat belongs to one study group. A session selects the first provisioned group for that account. Provision each student in their intended cohort.
+
+5. Open the HTTPS site and choose **Войти через Telegram**. The server binds a one-time state to a browser cookie, exchanges an authorization code using PKCE, validates the ID token signature, issuer, audience and expiry, and looks up the signed numeric Telegram ID in the membership table. Sessions use random opaque tokens, hashed in the database, with 14-day expiry and HttpOnly, Secure, SameSite=Lax cookies. Requests check current membership and role. Revoking membership invalidates its sessions.
+6. Post an announcement in the configured chat, then edit its deadline. The webhook registration subscribes to `message`, `channel_post`, `edited_message`, and `edited_channel_post`. Telegram sends updates to `/api/telegram/webhook`. The server checks the secret header and configured chat ID. Keep stable HTTPS ingress. A webhook and long polling cannot consume the same bot stream at the same time. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook)
+
+The source panel reports the last accepted delivery or that it is waiting for its first announcement. It describes observed delivery, without probing Telegram on every dashboard visit. Demo login and fixture routes return 404 in connected mode. Production startup rejects demo mode.
+
+## Announcement format and review
+
+Use **one task per line**, with the subject, title and local deadline separated by literal vertical bars:
+
+```text
+Математический анализ | Задачи 5.1–5.8 | 04.12.2026 23:59
+Дискретная математика | Обход графа | 07.12.2026
+```
+
+The supported date is DD.MM.YYYY; use HH:MM in 24-hour local time when specified. Valid structured lines publish together. Unknown structured subjects become group subjects. A missing time stays null. Free-form text/captions, invalid dates, duplicate line identities, and rescheduling notices enter review. The parser can recognize an existing subject, an explicit date/time, and **сегодня**, **завтра** or **послезавтра** relative to the original Telegram timestamp in the group’s timezone. Reviewers can divide a single sentence into several assignments and leave out unrelated lines.
+
+The database records source chat, message and update IDs, initial and edited text/captions, original and revision timestamps, source labels and available Telegram links. A delivery log retains the input even for late, superseded updates. Supported public and private message links follow Telegram’s chat and message identifiers. For basic groups without usable links, assignment details show the source label, message number and original announcement.
+
+Each update is transactional. A unique delivery key handles retries, a per-group database lock serializes publishing, and the message revision timestamp plus update ID resolves out-of-order delivery. Ordered subject/title matches on edits preserve assignment IDs. A change of count, title or ordering goes through review. Review actions also check the pending draft and expected assignment revision. A deadline change retains its old and new values and the source notice. Completions have a unique assignment/student key and modify only the local database.
+
+## Time and progress
+
+- Explicit deadlines become overdue at the supplied local time. A date-only deadline stays open up to the next local midnight. Dates and calendar boundaries use the group timezone. Times are displayed in that timezone.
+- The featured task is the earliest visible open assignment still due. Open rows sort by date, then time, with date-only work last on its day. The next-seven-days section includes tomorrow through today plus seven.
+- The weekly numerator counts this student’s completed tasks due Monday through Sunday. The denominator counts every published task in that week. Filters affect the list and its section counts; weekly progress keeps its full-group denominator. The calendar dots respect search and subject. Subject counts respect search and selected date.
+- The completed summary uses actual completion timestamps in the rolling previous seven days. A student earns credit for finishing overdue work. Reopening removes the current completion mark.
+
+## Automated checks
+
+Use the demo installer once to install the frontend dependencies. For direct commands, use Node 22.13+ on PATH or the checkout-local Node binary created by the installer. The backend test runner creates an in-memory PostgreSQL/PGlite instance; each test uses a disposable schema.
+
+```sh
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/ruff check server tests
+.venv/bin/ruff format --check server tests
+npm run lint
+npm run build
+npm run test:ui
+node scripts/demo.mjs --test
+docker compose config --quiet
+```
+
+To run the same backend suite against full PostgreSQL, set `DATABASE_URL` to a **test database** whose role can create schemas and run `.venv/bin/python -m pytest -q tests`. The suite creates and drops only its generated schemas. It covers duplicate and concurrent delivery, edits, captions, reviewed splits and rescheduling, personal completion, date boundaries, role and group isolation, webhook authentication, and signed OIDC callbacks using local test keys. Frontend tests render React components and check filtering, date selection, 3/8 → 38%, empty states, completion/reopen, undo and failed-save rollback/retry.
+
+The local checks use Telegram update fixtures and a simulated OIDC provider. Live sign-in, BotFather settings and external webhook delivery require the owner's credentials and an HTTPS host.
+
+## Project layout
+
+| Location | Responsibility |
+| --- | --- |
+| `frontend/src/` | React/TypeScript dashboard, accessible calendar and dialogs, review editor |
+| `server/app.py`, `server/auth.py` | FastAPI routes, group-scoped dashboard, sessions and Telegram OIDC |
+| `server/ingest.py` | Shared parser, delivery deduplication, review and publication |
+| `server/migrations/` | Ordered, transactional PostgreSQL schema migrations |
+| `server/seed.py`, `fixtures/` | Week-relative demo data and local Bot API updates |
+| `server/admin.py` | Operator provisioning and webhook registration |
+| `tests/` | API/database integration and React interaction tests |
+
+Roboto is served locally, including its Cyrillic subset. Its license is in `frontend/public/fonts/LICENSE`.

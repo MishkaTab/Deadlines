@@ -1,0 +1,249 @@
+import { useCallback, useEffect, useState } from 'react';
+import { api, errorText, stamp, type Dashboard, type Draft, type Fields } from './model';
+import { Icon } from './components';
+
+const blank: Fields = {
+  subject: '',
+  title: '',
+  description: '',
+  due_date: '',
+  due_time: null,
+  target: null,
+  revision: null,
+};
+
+function Editor({
+  draft,
+  data,
+  finished,
+}: {
+  draft: Draft;
+  data: Dashboard;
+  finished: (message: string) => void;
+}) {
+  const [rows, setRows] = useState(() =>
+    (draft.fields.length ? draft.fields : [blank]).map((f) => ({ ...f, selected: true })),
+  );
+  const [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  function edit(i: number, patch: Partial<Fields & { selected: boolean }>) {
+    setRows((prev) => prev.map((v, j) => (i === j ? { ...v, ...patch } : v)));
+  }
+  function link(i: number, id: number) {
+    const task = data.tasks.find((t) => t.id === id);
+    edit(
+      i,
+      task
+        ? {
+            target: id,
+            revision: task.revision,
+            subject: data.subjects.find((s) => s.id === task.subject_id)!.name,
+            title: task.title,
+            description: task.description,
+          }
+        : { target: null, revision: null },
+    );
+  }
+  async function save(dismiss = false) {
+    setBusy(true);
+    setError('');
+    try {
+      const tasks = rows
+        .filter((r) => r.selected)
+        .map((r) => ({
+          title: r.title,
+          subject: r.subject,
+          description: r.description,
+          due_date: r.due_date,
+          due_time: r.due_time || null,
+          target: r.target,
+          revision: r.revision,
+        }));
+      await api(
+        '/review/' + draft.id + (dismiss ? '/dismiss' : '/publish'),
+        'POST',
+        dismiss ? undefined : { tasks },
+      );
+      finished(dismiss ? 'Объявление отклонено.' : 'Задания опубликованы.');
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <article className="review-card panel">
+      <div className="original">
+        <div className="kicker">
+          <Icon name="send" size={16} />
+          Объявление
+        </div>
+        <h3>{draft.label}</h3>
+        <p className="muted small">
+          Сообщение № {draft.message_id} · {stamp(draft.sent_at, data.me.timezone)}
+        </p>
+        <blockquote>{draft.body || 'Текст объявления удалён.'}</blockquote>
+        {draft.link && (
+          <a href={draft.link} target="_blank" rel="noreferrer">
+            Открыть в Telegram
+          </a>
+        )}
+        <p className="muted">{draft.reason}</p>
+      </div>
+      <form
+        lang="ru"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <datalist id={'subjects-' + draft.id}>
+          {data.subjects.map((s) => (
+            <option key={s.id}>{s.name}</option>
+          ))}
+        </datalist>
+        {rows.map((row, i) => (
+          <fieldset key={i} disabled={busy}>
+            <legend>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={row.selected}
+                  onChange={(e) => edit(i, { selected: e.target.checked })}
+                />
+                Задание {i + 1}
+              </label>
+            </legend>
+            <div className="fields" inert={!row.selected}>
+              <label>
+                Связать с заданием
+                <select value={row.target || ''} onChange={(e) => link(i, Number(e.target.value))}>
+                  <option value="">Новое задание</option>
+                  {data.tasks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Предмет
+                <input
+                  list={'subjects-' + draft.id}
+                  maxLength={200}
+                  value={row.subject}
+                  onChange={(e) => edit(i, { subject: e.target.value })}
+                />
+              </label>
+              <label>
+                Название
+                <input
+                  maxLength={500}
+                  value={row.title}
+                  onChange={(e) => edit(i, { title: e.target.value })}
+                />
+              </label>
+              <label>
+                Описание
+                <textarea
+                  rows={2}
+                  value={row.description}
+                  onChange={(e) => edit(i, { description: e.target.value })}
+                />
+              </label>
+              <div className="two">
+                <label>
+                  Дата сдачи
+                  <input
+                    type="date"
+                    value={row.due_date}
+                    onChange={(e) => edit(i, { due_date: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Время, если указано
+                  <input
+                    type="time"
+                    value={row.due_time || ''}
+                    onChange={(e) => edit(i, { due_time: e.target.value || null })}
+                  />
+                </label>
+              </div>
+            </div>
+          </fieldset>
+        ))}
+        <button
+          type="button"
+          className="secondary"
+          onClick={() =>
+            setRows([...rows, { ...blank, subject: rows.at(-1)?.subject || '', selected: true }])
+          }
+        >
+          <Icon name="plus" size={16} />
+          Добавить задание
+        </button>
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+        <div className="actions">
+          <button className="primary" disabled={busy || !rows.some((r) => r.selected)}>
+            Опубликовать выбранные
+          </button>
+          <button type="button" className="quiet" disabled={busy} onClick={() => void save(true)}>
+            Отклонить
+          </button>
+        </div>
+      </form>
+    </article>
+  );
+}
+export function Review({ data, onChange }: { data: Dashboard; onChange: (s: string) => void }) {
+  const [drafts, setDrafts] = useState<Draft[] | null>(null),
+    [error, setError] = useState('');
+  const load = useCallback(async () => {
+    try {
+      setDrafts(await api<Draft[]>('/review'));
+      setError('');
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    const id = setInterval(() => void load(), 30000);
+    return () => clearInterval(id);
+  }, [load]);
+  return (
+    <section className="review-list">
+      {error && (
+        <p className="error" role="alert">
+          {error} <button onClick={() => void load()}>Повторить</button>
+        </p>
+      )}
+      {drafts === null ? (
+        <p className="muted">Загрузка объявлений…</p>
+      ) : drafts.length === 0 ? (
+        <div className="empty panel">
+          <Icon name="shield" size={30} />
+          <h3>Очередь пуста</h3>
+          <p>Все объявления проверены.</p>
+        </div>
+      ) : (
+        drafts.map((d) => (
+          <Editor
+            key={d.id}
+            draft={d}
+            data={data}
+            finished={(msg) => {
+              onChange(msg);
+              void load();
+            }}
+          />
+        ))
+      )}
+    </section>
+  );
+}

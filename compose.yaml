@@ -1,0 +1,33 @@
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: sroki
+      POSTGRES_DB: sroki
+      POSTGRES_HOST_AUTH_METHOD: trust
+    command: ["postgres", "-c", "listen_addresses="]
+    volumes:
+      - data:/var/lib/postgresql/data
+      - socket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "/var/run/postgresql", "-U", "sroki"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  app:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql:///sroki?host=/var/run/postgresql&user=sroki}
+    ports:
+      - "127.0.0.1:${PORT:-8017}:8017"
+    volumes:
+      - socket:/var/run/postgresql
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  data:
+  socket:
