@@ -43,3 +43,14 @@ def migrate():
 
 def lock_group(cur, group):
     cur.execute("SELECT id FROM study_groups WHERE id=%s FOR UPDATE", (group,))
+
+
+def telegram_membership(cur, account):
+    """Use the same connected cohort for private bot commands and web sign-in."""
+    cur.execute(
+        """SELECT m.*,g.timezone FROM memberships m JOIN users u ON u.id=m.user_id
+           JOIN study_groups g ON g.id=m.group_id
+           WHERE u.telegram_id=%s AND NOT g.is_demo ORDER BY g.id LIMIT 1""",
+        (account,),
+    )
+    return cur.fetchone()

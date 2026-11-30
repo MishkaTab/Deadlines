@@ -2,7 +2,7 @@ import hmac
 import json
 import os
 from contextlib import asynccontextmanager
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -15,7 +15,9 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .auth import demo_only, member, router
+from .bot import handle_update
 from .db import db, demo, lock_group, migrate
+from .deadlines import cutoff
 from .ingest import TaskFields, ingest, publish
 from .seed import seed
 
@@ -97,14 +99,6 @@ def health():
     with db() as cur:
         cur.execute("SELECT 1")
     return {"ok": True}
-
-
-def cutoff(due, clock, zone):
-    if clock is None:
-        due = due + timedelta(days=1)
-    return datetime.combine(due, clock or time.min, ZoneInfo(zone)).astimezone(
-        timezone.utc
-    )
 
 
 @app.get("/api/dashboard")
@@ -256,7 +250,7 @@ def webhook(update: dict, request: Request):
     ):
         raise HTTPException(403, "Не удалось подтвердить источник.")
     with db() as cur:
-        return ingest(cur, update)
+        return handle_update(cur, update)
 
 
 @app.post("/api/demo/ingest")

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from .bot import COMMANDS
 from .db import db, migrate
 
 
@@ -39,10 +40,20 @@ def main():
         origin = os.environ["PUBLIC_ORIGIN"].rstrip("/")
         if not origin.startswith("https://"):
             sys.exit("Use an HTTPS public origin")
-        try:
-            r = httpx.post(
-                f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/setWebhook",
-                json={
+        requests = [
+            (
+                "setMyCommands",
+                {
+                    "commands": [
+                        {"command": key, "description": value}
+                        for key, value in COMMANDS.items()
+                    ],
+                    "scope": {"type": "all_private_chats"},
+                },
+            ),
+            (
+                "setWebhook",
+                {
                     "url": origin + "/api/telegram/webhook",
                     "secret_token": secret,
                     "allowed_updates": [
@@ -52,16 +63,23 @@ def main():
                         "edited_channel_post",
                     ],
                 },
-                timeout=15,
-            )
-            ok = r.is_success and r.json().get("ok")
-        except (httpx.HTTPError, ValueError):
-            ok = False
-        if not ok:
-            sys.exit(
-                "Telegram did not confirm webhook registration. Check configuration and connectivity."
-            )
-        print("Webhook registered.")
+            ),
+        ]
+        for method, payload in requests:
+            try:
+                response = httpx.post(
+                    f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/{method}",
+                    json=payload,
+                    timeout=15,
+                )
+                ok = response.is_success and response.json().get("ok") is True
+            except (httpx.HTTPError, ValueError):
+                ok = False
+            if not ok:
+                sys.exit(
+                    f"Telegram did not confirm {method}. Check configuration and retry registration."
+                )
+        print("Private command menu and webhook registered.")
         return
     with db() as cur:
         if args.cmd == "group":

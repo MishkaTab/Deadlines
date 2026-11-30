@@ -98,6 +98,14 @@ def extract(body, original, zone, subjects):
     return fields, bool(safe and fields and len(set(keys)) == len(keys))
 
 
+BOT_COMMAND = re.compile(r"^/([a-zA-Z0-9_]{1,32})(?:@[a-zA-Z0-9_]+)?(?:\s|$)")
+
+
+def command_name(text):
+    match = BOT_COMMAND.match(text) if isinstance(text, str) else None
+    return match[1].lower() if match else None
+
+
 def source_link(chat, message_id):
     username = chat.get("username", "")
     if re.fullmatch(r"[A-Za-z0-9_]+", username):
@@ -195,6 +203,9 @@ def ingest(cur, update, required_group=None):
         (chat_id, demo()),
     )
     source = cur.fetchone()
+    if not source and chat.get("type") == "private" and required_group is None:
+        # Only explicitly configured chats can supply announcement text.
+        return {"status": "ignored"}
     if not source or (
         required_group is not None and required_group != source["group_id"]
     ):
@@ -216,7 +227,8 @@ def ingest(cur, update, required_group=None):
     prior = cur.fetchone()
     if prior and (revised, update_id) <= (prior["revised_at"], prior["last_update"]):
         return {"status": "stale"}
-    if not body.strip() and not prior:
+    command = command_name(envelope.get("text"))
+    if not prior and (not body.strip() or command):
         return {"status": "ignored"}
     link = source_link(chat, message_id)
     cur.execute(
@@ -255,7 +267,7 @@ def ingest(cur, update, required_group=None):
                 row.update(target=matches[key]["id"], revision=matches[key]["revision"])
         if len(fields) == len(existing) == 1 and fields[0]["target"] is None:
             fields[0].update(target=existing[0]["id"], revision=existing[0]["revision"])
-    if safe:
+    if safe and not command:
         publish(cur, group, message, [TaskFields(**row) for row in fields])
         return {"status": "published", "count": len(fields)}
     reason = (

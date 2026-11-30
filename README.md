@@ -52,24 +52,44 @@ Open [localhost on port 8017](http://127.0.0.1:8017/). The application waits for
 Use a separate deployment/database for real students. The app can connect to an existing PostgreSQL database using `DATABASE_URL`. The database role needs schema migration and row access in the app’s dedicated schema. Run one bot configuration per deployment.
 
 1. Create the bot in BotFather. Under the bot’s **Login Widget** settings, register your HTTPS origin and its exact callback URL, `https://YOUR_HOST/api/auth/callback`. Obtain the OIDC client ID and client secret, and keep the default RS256 signing algorithm. Configure an HTTPS reverse proxy to the FastAPI service on port 8017. Avoid logging callback query strings or webhook headers at the proxy. [Telegram Login and OIDC](https://core.telegram.org/bots/telegram-login)
-2. Copy `.env.example` to `.env` for Compose, or inject variables through your host’s secret manager. Set `APP_ENV=production`, `APP_MODE=connected`, `PUBLIC_ORIGIN` (HTTPS origin without a path), `TELEGRAM_CLIENT_ID`, `TELEGRAM_CLIENT_SECRET`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_WEBHOOK_SECRET`. Generate the webhook secret with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep these values on the server. Recreate the app container after configuration changes.
+2. Copy `.env.example` to `.env` for Compose, or inject variables through your host’s secret manager. Set `APP_ENV=production`, `APP_MODE=connected`, `PUBLIC_ORIGIN` (HTTPS origin without a path), `TELEGRAM_CLIENT_ID`, `TELEGRAM_CLIENT_SECRET`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_WEBHOOK_SECRET`. Generate the webhook secret with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep these values on the server. Start the connected service and install the private command menu and webhook:
+
+   ```sh
+   docker compose up -d --build
+   docker compose exec app python -m server.admin webhook
+   ```
+
+   Open the bot's private chat and send `/start`. The **Открыть кабинет** button should lead to your public HTTPS origin. Send `/id` to see the numeric Telegram ID needed for enrollment. You can rerun the registration command after changing the public URL or webhook secret.
+
 3. Add the bot to the source group. For ordinary group announcements, make the bot an administrator or disable group privacy in BotFather and re-add it as needed. For channels, add it to the channel with access to posts. A privacy-enabled regular group bot receives a limited set of commands, replies and service updates. Plan around new deliveries after setup. Bots do not provide a historical chat import. [Telegram bot visibility FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
-4. Provision the study group, the first reviewer, the students and the allowed source. Set the shell variables below to actual numeric Telegram **user IDs** and a numeric source **chat ID** obtained from your group's Telegram administration or a legitimate Bot API update. Use a different group name from the demo when sharing a development database.
+4. Provision the study group, the first reviewer, the students and the allowed source. Set the shell variables below to the numeric Telegram **user IDs** shown by `/id` in each person's private bot chat, and the numeric source **chat ID** from your group's Telegram administration or a Bot API update. Use a different group name from the demo when sharing a development database.
 
 ```sh
 docker compose exec app python -m server.admin group 'ИВТ-2-26' --timezone Europe/Moscow
 docker compose exec app python -m server.admin member 'ИВТ-2-26' "$REVIEWER_TELEGRAM_ID" 'Мария Иванова' reviewer
 docker compose exec app python -m server.admin member 'ИВТ-2-26' "$STUDENT_TELEGRAM_ID" 'Никита Петров' student
 docker compose exec app python -m server.admin source 'ИВТ-2-26' "$SOURCE_CHAT_ID" 'Объявления группы'
-docker compose exec app python -m server.admin webhook
 ```
 
 The owner CLI runs on the server; there is no public endpoint for granting membership. Re-running the member command updates the name and role. Each source chat belongs to one study group. A session selects the first provisioned group for that account. Provision each student in their intended cohort.
 
 5. Open the HTTPS site and choose **Войти через Telegram**. The server binds a one-time state to a browser cookie, exchanges an authorization code using PKCE, validates the ID token signature, issuer, audience and expiry, and looks up the signed numeric Telegram ID in the membership table. Sessions use random opaque tokens, hashed in the database, with 14-day expiry and HttpOnly, Secure, SameSite=Lax cookies. Requests check current membership and role. Revoking membership invalidates its sessions.
-6. Post an announcement in the configured chat, then edit its deadline. The webhook registration subscribes to `message`, `channel_post`, `edited_message`, and `edited_channel_post`. Telegram sends updates to `/api/telegram/webhook`. The server checks the secret header and configured chat ID. Keep stable HTTPS ingress. A webhook and long polling cannot consume the same bot stream at the same time. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook)
+6. Post an announcement in the configured chat, then edit its deadline. The webhook registration subscribes to `message`, `channel_post`, `edited_message`, and `edited_channel_post`. Telegram sends updates to `/api/telegram/webhook`. The server checks the secret header on every delivery and the configured source chat ID before importing announcements. Keep stable HTTPS ingress. A webhook and long polling cannot consume the same bot stream at the same time. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook)
 
 The source panel reports the last accepted delivery or that it is waiting for its first announcement. It describes observed delivery, without probing Telegram on every dashboard visit. Demo login and fixture routes return 404 in connected mode. Production startup rejects demo mode.
+
+### Using the bot
+
+| Private command | Response |
+| --- | --- |
+| `/start` | A welcome message and a button that opens the dashboard |
+| `/id` | The sender's own numeric Telegram ID to share with the group administrator |
+| `/deadlines` | Up to five upcoming, incomplete assignments from the sender's enrolled group, in deadline order |
+| `/help` | A short Russian command guide |
+
+Telegram delivers commands to the same FastAPI webhook that receives announcements. A personal deadline lookup checks the Telegram sender against the private chat ID and reads current membership and completions from PostgreSQL. Date-only tasks show the date; timed tasks show local group time. Completing a task on the website removes it from the next bot lookup. A student waiting for enrollment receives instructions to share their ID with the administrator.
+
+The webhook returns a Bot API `sendMessage` response to Telegram. It records the command update ID for retry deduplication. The button opens the regular website sign-in flow. Telegram handles the message delivery itself and does not return a delivery receipt for this response method. To check the live setup, send `/deadlines` from an enrolled student's private chat after posting a future assignment in a configured source. [Bot API webhook replies](https://core.telegram.org/bots/api#making-requests-when-getting-updates)
 
 ## Announcement format and review
 
@@ -118,6 +138,7 @@ The local checks use Telegram update fixtures and a simulated OIDC provider. Liv
 | --- | --- |
 | `frontend/src/` | React/TypeScript dashboard, accessible calendar and dialogs, review editor |
 | `server/app.py`, `server/auth.py` | FastAPI routes, group-scoped dashboard, sessions and Telegram OIDC |
+| `server/bot.py` | Private Telegram commands, personal deadline lookup and webhook replies |
 | `server/ingest.py` | Shared parser, delivery deduplication, review and publication |
 | `server/migrations/` | Ordered, transactional PostgreSQL schema migrations |
 | `server/seed.py`, `fixtures/` | Week-relative demo data and local Bot API updates |

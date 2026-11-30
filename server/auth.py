@@ -9,7 +9,7 @@ import jwt
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 
-from .db import db, demo
+from .db import db, demo, telegram_membership
 
 router = APIRouter()
 ISSUER = "https://oauth.telegram.org"
@@ -178,12 +178,7 @@ def finish_login(request: Request, state: str = "", code: str = ""):
     except (httpx.HTTPError, jwt.PyJWTError, ValueError, TypeError, KeyError):
         return failure
     with db() as cur:
-        cur.execute(
-            """SELECT m.* FROM memberships m JOIN users u ON u.id=m.user_id
-            JOIN study_groups g ON g.id=m.group_id WHERE u.telegram_id=%s AND NOT g.is_demo ORDER BY g.id LIMIT 1""",
-            (account,),
-        )
-        row = cur.fetchone()
+        row = telegram_membership(cur, account)
         if not row:
             return RedirectResponse("/?login=membership", status_code=303)
         response = RedirectResponse("/", status_code=303)
