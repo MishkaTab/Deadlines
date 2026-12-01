@@ -41,7 +41,7 @@ export default function Invitation({ token }: { token: string }) {
       <div className="welcome-card panel">
         <div className="brand">
           <Icon name="bookmark" size={30} />
-          сроки
+          deadlines
         </div>
         <h1>Приглашение в группу</h1>
         {group ? (

@@ -68,7 +68,7 @@ def test_private_onboarding_and_retries(bot):
         reply["reply_markup"]["inline_keyboard"][0][0]["url"]
         == "https://study.example/"
     )
-    assert "/deadlines" in reply["text"]
+    assert "deadlines!" in reply["text"] and "/deadlines" in reply["text"]
     assert "9101" in deliver(bot, dm("/id", 511)).json()["text"]
     assert "/id" in deliver(bot, dm("/deadlines", 512)).json()["text"]
     help_text = deliver(bot, dm("/help", 513)).json()["text"]
@@ -201,3 +201,27 @@ def test_owner_registers_private_menu_and_webhook(bot, monkeypatch, failed, caps
             },
         )
     assert os.environ["TELEGRAM_BOT_TOKEN"] not in capsys.readouterr().out
+
+
+def test_register_display_name_without_database(monkeypatch, capsys):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", secrets.token_urlsafe())
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    calls = []
+
+    def telegram(url, *, json, timeout):
+        method = url.rsplit("/", 1)[1]
+        calls.append((method, json))
+        result = True if method == "setMyName" else {"name": "deadlines"}
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    monkeypatch.setattr(admin.httpx, "post", telegram)
+    provision(monkeypatch, "bot-name")
+    assert calls == [
+        (method, payload)
+        for lang in ("", "ru")
+        for method, payload in [
+            ("setMyName", {"name": "deadlines", "language_code": lang}),
+            ("getMyName", {"language_code": lang}),
+        ]
+    ]
+    assert "confirmed" in capsys.readouterr().out

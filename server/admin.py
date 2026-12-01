@@ -14,6 +14,34 @@ from .bot import COMMANDS
 from .db import db, demo, migrate
 
 
+def telegram_method(token, method, payload):
+    try:
+        response = httpx.post(
+            f"https://api.telegram.org/bot{token}/{method}",
+            json=payload,
+            timeout=15,
+        )
+        if response.is_success and response.json().get("ok") is True:
+            return response.json()["result"]
+        reason = f"HTTP {response.status_code}"
+    except (httpx.HTTPError, ValueError, KeyError):
+        reason = "connection or response error"
+    sys.exit(
+        f"Telegram did not confirm {method} ({reason}). Check configuration and retry."
+    )
+
+
+def set_bot_name(token):
+    for language in ("", "ru"):
+        telegram_method(
+            token, "setMyName", {"name": "deadlines", "language_code": language}
+        )
+        current = telegram_method(token, "getMyName", {"language_code": language})
+        if current.get("name") != "deadlines":
+            sys.exit("Telegram returned a different bot name. Retry registration.")
+    print("Telegram confirmed the bot name: deadlines.")
+
+
 def main():
     ap = argparse.ArgumentParser()
     commands = ap.add_subparsers(dest="cmd", required=True)
@@ -40,7 +68,11 @@ def main():
     )
     revoke.add_argument("group")
     commands.add_parser("webhook")
+    commands.add_parser("bot-name", help="Set and verify the Telegram display name")
     args = ap.parse_args()
+    if args.cmd == "bot-name":
+        set_bot_name(os.environ["TELEGRAM_BOT_TOKEN"])
+        return
     migrate()
     if args.cmd == "migrate":
         return
@@ -77,19 +109,7 @@ def main():
             ),
         ]
         for method, payload in requests:
-            try:
-                response = httpx.post(
-                    f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/{method}",
-                    json=payload,
-                    timeout=15,
-                )
-                ok = response.is_success and response.json().get("ok") is True
-            except (httpx.HTTPError, ValueError):
-                ok = False
-            if not ok:
-                sys.exit(
-                    f"Telegram did not confirm {method}. Check configuration and retry registration."
-                )
+            telegram_method(os.environ["TELEGRAM_BOT_TOKEN"], method, payload)
         print("Private command menu and webhook registered.")
         return
     with db() as cur:

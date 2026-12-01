@@ -219,7 +219,7 @@ export default function App() {
         <div className="welcome-card panel">
           <div className="brand">
             <Icon name="bookmark" size={30} />
-            сроки
+            deadlines
           </div>
           {!ready ? (
             <p>Загрузка дедлайнов…</p>
@@ -316,7 +316,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand">
           <Icon name="bookmark" size={34} />
-          <span>сроки</span>
+          <span>deadlines</span>
         </div>
         <nav aria-label="Разделы">
           {(Object.keys(names) as View[])

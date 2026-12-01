@@ -1,4 +1,4 @@
-# сроки
+# deadlines
 
 A Russian-language assignment dashboard for a university study group. Students share published deadlines and keep personal completion records. Reviewers turn Telegram announcements into assignments and resolve deadline changes.
 
@@ -49,15 +49,24 @@ Open [localhost on port 8017](http://127.0.0.1:8017/). The application waits for
 
 ## Connect a real Telegram group
 
-Use a separate deployment/database for real students. The app can connect to an existing PostgreSQL database using `DATABASE_URL`. The database role needs schema migration and row access in the app’s dedicated schema. Run one bot configuration per deployment.
+Use a separate deployment/database for real students. The included HTTPS configuration uses a separate Compose project named `deadlines-production` with its own data volumes. The app can connect to an existing PostgreSQL database using `DATABASE_URL`. The database role needs schema migration and row access in the app’s dedicated schema. Run one bot configuration per deployment.
 
-1. Create the bot in BotFather. Under the bot’s **Login Widget** settings, register your HTTPS origin and its exact callback URL, `https://YOUR_HOST/api/auth/callback`. Obtain the OIDC client ID and client secret, and keep the default RS256 signing algorithm. Configure an HTTPS reverse proxy to the FastAPI service on port 8017. Avoid logging callback query strings or webhook headers at the proxy. [Telegram Login and OIDC](https://core.telegram.org/bots/telegram-login)
-2. Copy `.env.example` to `.env` for Compose, or inject variables through your host’s secret manager. Set `APP_ENV=production`, `APP_MODE=connected`, `PUBLIC_ORIGIN` (HTTPS origin without a path), `TELEGRAM_CLIENT_ID`, `TELEGRAM_CLIENT_SECRET`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_WEBHOOK_SECRET`. Generate the webhook secret with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep these values on the server. Start the connected service and install the private command menu and webhook:
+1. To host the app on your Mac, sign in to [ngrok Domains](https://dashboard.ngrok.com/domains) and copy your account's assigned development domain. Its HTTPS origin remains the same across tunnel restarts. Obtain the [agent authtoken](https://dashboard.ngrok.com/get-started/your-authtoken). The tunnel makes an outbound connection from Docker to ngrok. Keep the Mac awake, online and running Docker Desktop while the group uses it. The free plan has traffic limits and first-time browser visitors may see an ngrok confirmation page. [Free-plan limits](https://ngrok.com/docs/pricing-limits/free-plan-limits)
+2. In BotFather select the bot, open **Login Widget** and register the ngrok HTTPS origin and its exact callback URL, `https://YOUR_ASSIGNED_DOMAIN/api/auth/callback`. Obtain the Client ID and Client Secret and keep the default RS256 signing algorithm. [Telegram Login and OIDC](https://core.telegram.org/bots/telegram-login)
+
+   In the project directory, create a private `.env` from `.env.example` if one does not exist. Set file permissions to 600. Enter `APP_ENV=production`, `APP_MODE=connected`, `PUBLIC_ORIGIN` (the assigned HTTPS origin, without a path), `NGROK_AUTHTOKEN`, `TELEGRAM_CLIENT_ID`, `TELEGRAM_CLIENT_SECRET`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`. For a new webhook secret use `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep credentials on the host.
+
+   Select the production Compose configuration for this shell. Run the export again in later shells before executing administrator commands. Start the service, verify public health, set the Telegram display name and register the webhook:
 
    ```sh
+   export COMPOSE_FILE=compose.yaml:compose.https.yaml
    docker compose up -d --build
+   curl --fail https://YOUR_ASSIGNED_DOMAIN/api/health
+   docker compose exec app python -m server.admin bot-name
    docker compose exec app python -m server.admin webhook
    ```
+
+   The expected health response is `{"ok":true}`. The public configuration routes the tunnel to FastAPI on the internal container network and uses a separate database volume. The tunnel container receives only its ngrok credential. For deployments that already have an HTTPS reverse proxy, use the base Compose file with connected settings and proxy to its loopback port instead.
 
    Open the bot's private chat and send `/start`. The **Открыть кабинет** button should lead to your public HTTPS origin. The first reviewer can send `/id` to see the numeric Telegram user ID needed for their role. You can rerun the registration command after changing the public URL or webhook secret.
 
