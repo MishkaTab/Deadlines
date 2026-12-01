@@ -18,7 +18,7 @@ from .auth import demo_only, member, router
 from .bot import handle_update
 from .db import db, demo, lock_group, migrate
 from .deadlines import cutoff
-from .ingest import TaskFields, ingest, publish
+from .ingest import TaskFields, ingest, publish_review
 from .seed import seed
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -112,18 +112,20 @@ def dashboard(request: Request):
         subjects = cur.fetchall()
         cur.execute(
             """SELECT a.id,a.subject_id,a.title,a.description,a.due_date,a.due_time,a.revision,
-            c.completed_at,s.label AS source,m.link,m.message_id,m.sent_at,
-            (SELECT d.body FROM deliveries d WHERE d.source_id=m.source_id AND d.message_id=m.message_id
-             ORDER BY d.revised_at,d.update_id LIMIT 1) AS original_text FROM assignments a JOIN messages m ON m.id=a.origin_id
-            JOIN sources s ON s.id=m.source_id LEFT JOIN completions c ON c.assignment_id=a.id AND c.user_id=%s
+            c.completed_at,m.source_label AS source,m.link,m.message_id,m.sent_at,
+            COALESCE(approved.body, (SELECT d.body FROM deliveries d WHERE d.source_id=m.source_id AND d.message_id=m.message_id
+             ORDER BY d.revised_at,d.update_id LIMIT 1)) AS original_text
+            FROM assignments a JOIN telegram_message_sources m ON m.id=a.origin_id
+            LEFT JOIN deliveries approved ON approved.update_id=a.origin_update_id
+            LEFT JOIN completions c ON c.assignment_id=a.id AND c.user_id=%s
             WHERE a.group_id=%s ORDER BY a.due_date,a.due_time NULLS LAST,a.id""",
             (me["user_id"], group),
         )
         assignments = cur.fetchall()
         cur.execute(
             """SELECT ch.assignment_id,ch.old_date,ch.old_time,ch.new_date,ch.new_time,ch.changed_at,
-            m.link,s.label AS source FROM deadline_changes ch JOIN messages m ON m.id=ch.message_id
-            JOIN sources s ON s.id=m.source_id WHERE ch.group_id=%s ORDER BY ch.id DESC""",
+            m.link,m.source_label AS source FROM deadline_changes ch JOIN telegram_message_sources m ON m.id=ch.message_id
+            WHERE ch.group_id=%s ORDER BY ch.id DESC""",
             (group,),
         )
         changes = {}
@@ -180,10 +182,10 @@ def queue(request: Request):
     with db() as cur:
         me = member(cur, request, True)
         cur.execute(
-            """SELECT d.id,d.fields,d.reason,m.body,m.sent_at,m.link,m.message_id,s.label,
+            """SELECT d.id,d.fields,d.reason,m.body,m.sent_at,m.link,m.message_id,m.source_label AS label,m.thread_id,m.topic_name,
             EXISTS(SELECT 1 FROM message_tasks mt WHERE mt.message_id=m.id) AS has_existing
             FROM review_drafts d
-            JOIN messages m ON m.id=d.message_id JOIN sources s ON s.id=m.source_id
+            JOIN telegram_message_sources m ON m.id=d.message_id
             WHERE d.group_id=%s AND d.status='pending' ORDER BY d.id""",
             (me["group_id"],),
         )
@@ -191,6 +193,7 @@ def queue(request: Request):
 
 
 class Approval(BaseModel):
+    topic_name: str | None = Field(default=None, max_length=128)
     tasks: list[TaskFields] = Field(min_length=1, max_length=100)
 
 
@@ -226,8 +229,14 @@ def approve(draft: int, body: Approval, request: Request):
                     422,
                     "Свяжите строку с опубликованным заданием или явно выберите «Новое задание».",
                 )
-        publish(cur, group, message, body.tasks)
-        cur.execute("UPDATE review_drafts SET status='published' WHERE id=%s", (draft,))
+        if body.topic_name and body.topic_name.strip():
+            cur.execute(
+                """INSERT INTO telegram_topics(source_id,thread_id,name)
+                SELECT source_id,thread_id,%s FROM messages WHERE id=%s AND group_id=%s AND thread_id IS NOT NULL
+                ON CONFLICT(source_id,thread_id) DO NOTHING""",
+                (body.topic_name.strip(), message, group),
+            )
+        publish_review(cur, group, draft, message, body.tasks)
     return {"ok": True}
 
 

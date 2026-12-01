@@ -198,7 +198,6 @@ export default function App() {
       setSourceMsg(
         (
           {
-            published: 'Список дедлайнов обновлён.',
             review: 'Объявление в очереди проверки.',
             duplicate: 'Это обновление уже обработано.',
             stale: 'Уже получена более новая версия.',
@@ -299,7 +298,9 @@ export default function App() {
         </label>
         <button className="task-title" onClick={() => setPop(t.id)}>
           <strong>{t.title}</strong>
-          <small>{subj(t)}</small>
+          <small title={t.source}>
+            {subj(t)} · {t.source}
+          </small>
         </button>
         <span
           className={

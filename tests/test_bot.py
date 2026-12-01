@@ -88,11 +88,25 @@ def test_private_onboarding_and_retries(bot):
         assert cur.fetchone() is None
 
 
-def test_deadlines_in_private_chat_follow_membership_and_completion(bot, monkeypatch):
+def test_deadlines_in_private_chat_follow_membership_and_completion(
+    bot, monkeypatch, approve_message
+):
     zone = "Asia/Tokyo"
+    reviewer_sessions = []
     for group, source in [("ИВТ", "-911"), ("Физфак", "-922")]:
         provision(monkeypatch, "group", group, "--timezone", zone)
         provision(monkeypatch, "source", group, source, "Канал группы")
+        reviewer = -int(source)
+        provision(monkeypatch, "member", group, str(reviewer), "Редактор", "reviewer")
+        cookie = secrets.token_urlsafe()
+        with db() as cur:
+            cur.execute(
+                """INSERT INTO sessions(digest,group_id,user_id)
+                       SELECT %s,m.group_id,u.id FROM users u JOIN memberships m ON m.user_id=u.id
+                       WHERE u.telegram_id=%s""",
+                (digest(cookie), reviewer),
+            )
+        reviewer_sessions.append(cookie)
     for number in (9101, 9102):
         provision(monkeypatch, "member", "ИВТ", str(number), "Студент", "student")
     today = datetime.now(ZoneInfo(zone)).date()
@@ -111,24 +125,29 @@ def test_deadlines_in_private_chat_follow_membership_and_completion(bot, monkeyp
 
     assert post(-911, 610, "/deadlines@test_bot") == "ignored"
     assert post(-911, 611, "Уточнить срок отчёта") == "review"
-    assert post(-922, 612, f"История | Чужое задание | {today:%d.%m.%Y}") == "published"
+    assert post(-922, 612, f"История | Чужое задание | {today:%d.%m.%Y}") == "review"
     assert (
         post(-911, 613, f"Физика | Просрочено | {today - timedelta(days=1):%d.%m.%Y}")
-        == "published"
+        == "review"
     )
-    assert post(-911, 614, f"Физика | Сдать конспект | {today:%d.%m.%Y}") == "published"
+    assert post(-911, 614, f"Физика | Сдать конспект | {today:%d.%m.%Y}") == "review"
     assert (
         post(
             -911,
             615,
             f"Физика | Сдать отчёт | {today + timedelta(days=1):%d.%m.%Y} 18:15",
         )
-        == "published"
+        == "review"
     )
+    assert "Сдать конспект" not in deliver(bot, dm("/deadlines", 619)).json()["text"]
+    for cookie, messages in zip(reviewer_sessions, [[613, 614, 615], [612]]):
+        bot.cookies.set("sid", cookie)
+        for message_id in messages:
+            approve_message(bot, message_id)
     text = deliver(bot, dm("/deadlines", 620)).json()["text"]
     assert text.split("\n\n")[1:] == [
-        f"{today:%d.%m.%Y} — Сдать конспект\nФизика",
-        f"{today + timedelta(days=1):%d.%m.%Y} в 18:15 — Сдать отчёт\nФизика",
+        f"{today:%d.%m.%Y} — Сдать конспект\nФизика · Канал группы",
+        f"{today + timedelta(days=1):%d.%m.%Y} в 18:15 — Сдать отчёт\nФизика · Канал группы",
     ]
     assert zone in text
     cookie = secrets.token_urlsafe()

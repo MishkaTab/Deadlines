@@ -77,7 +77,7 @@ def test_student_review_and_csrf(browser):
     assert student.get("/api/dashboard").status_code == 401
 
 
-def test_group_isolation_and_webhook(sandbox, monkeypatch):
+def test_group_isolation_and_webhook(sandbox, monkeypatch, approve_message):
     connected(monkeypatch)
     with db() as cur:
         first = provision(cur, "Группа А", 9001)
@@ -100,7 +100,9 @@ def test_group_isolation_and_webhook(sandbox, monkeypatch):
     msg["message"]["chat"]["id"] = -999
     assert a.post(url, json=msg, headers=headers).status_code == 403
     msg["message"]["chat"]["id"] = -9001
-    assert a.post(url, json=msg, headers=headers).json()["status"] == "published"
+    assert a.post(url, json=msg, headers=headers).json()["status"] == "review"
+    assert a.get("/api/dashboard").json()["tasks"] == []
+    approve_message(a, 89)
     task = a.get("/api/dashboard").json()["tasks"][0]
     assert b.get("/api/dashboard").json()["tasks"] == []
     assert (
@@ -238,11 +240,13 @@ def start_invitation(c, token):
     )
 
 
-def test_enrollment_and_group_deadlines(sandbox, monkeypatch, capsys):
+def test_enrollment_and_group_deadlines(sandbox, monkeypatch, capsys, approve_message):
     connected(monkeypatch)
     with db() as cur:
-        provision(cur, "Первая группа", 7001)
-        provision(cur, "Вторая группа", 7002)
+        reviewer_sessions = {
+            7001: provision(cur, "Первая группа", 7001),
+            7002: provision(cur, "Вторая группа", 7002),
+        }
     c = client()
     headers = {"X-Telegram-Bot-Api-Secret-Token": os.environ["TELEGRAM_WEBHOOK_SECRET"]}
     for number, title in [(7001, "Чужая работа"), (7002, "Сдать отчёт")]:
@@ -259,8 +263,11 @@ def test_enrollment_and_group_deadlines(sandbox, monkeypatch, capsys):
             c.post("/api/telegram/webhook", headers=headers, json=packet).json()[
                 "status"
             ]
-            == "published"
+            == "review"
         )
+        editor = client()
+        editor.cookies.set("sid", reviewer_sessions[number])
+        approve_message(editor, 1)
     token = invite(monkeypatch, capsys, "Вторая группа")
     assert c.post("/api/invites/preview", json={"token": token}).json() == {
         "group_name": "Вторая группа"

@@ -49,6 +49,8 @@ export interface Fields {
 export interface Draft {
   id: number;
   has_existing: boolean;
+  thread_id: number | null;
+  topic_name: string | null;
   fields: Fields[];
   reason: string;
   body: string;

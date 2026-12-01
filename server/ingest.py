@@ -106,18 +106,68 @@ def command_name(text):
     return match[1].lower() if match else None
 
 
-def source_link(chat, message_id):
+def source_link(chat, message_id, thread_id=None):
+    suffix = f"?thread={thread_id}" if thread_id else ""
     username = chat.get("username", "")
     if re.fullmatch(r"[A-Za-z0-9_]+", username):
-        return f"https://t.me/{username}/{message_id}"
+        return f"https://t.me/{username}/{message_id}{suffix}"
     chat_id = str(chat["id"])
     if chat.get("type") in ("channel", "supergroup") and chat_id.startswith("-100"):
-        return f"https://t.me/c/{chat_id[4:]}/{message_id}"
+        return f"https://t.me/c/{chat_id[4:]}/{message_id}{suffix}"
     return None
 
 
-def publish(cur, group, message, fields):
-    """Caller locks the group. A complete review/announcement commits atomically."""
+def message_thread(cur, source_id, envelope):
+    """Remember topic names even when service messages arrive after their assignments."""
+    chat = envelope["chat"]
+    thread_id = envelope.get("message_thread_id")
+    reply = envelope.get("reply_to_message") or {}
+    if reply.get("chat", {}).get("id", chat["id"]) != chat["id"]:
+        reply = {}
+    if not thread_id:
+        if "forum_topic_created" in envelope:
+            thread_id = envelope["message_id"]
+        elif "forum_topic_created" in reply:
+            thread_id = reply["message_id"]
+        elif chat.get("is_forum"):
+            thread_id = 1  # Telegram's General topic.
+    if type(thread_id) is not int or not 0 < thread_id < 2**63:
+        return None
+
+    for event in (reply, envelope):
+        change = (
+            event.get("forum_topic_edited") or event.get("forum_topic_created") or {}
+        )
+        name = change.get("name")
+        if isinstance(name, str) and name.strip():
+            # A reply may quote the original topic creation long after a rename.
+            if (
+                event is reply
+                and event.get("message_thread_id", event.get("message_id")) != thread_id
+            ):
+                continue
+            cur.execute(
+                """INSERT INTO telegram_topics(source_id,thread_id,name,name_message_id)
+                VALUES(%s,%s,%s,%s) ON CONFLICT(source_id,thread_id) DO UPDATE SET
+                name=excluded.name,name_message_id=excluded.name_message_id
+                WHERE telegram_topics.name_message_id < excluded.name_message_id""",
+                (source_id, thread_id, name.strip(), event["message_id"]),
+            )
+    return thread_id
+
+
+def publish_review(cur, group, draft, message, fields):
+    """Caller locks the group. Publish the selected rows and their approved source atomically."""
+    cur.execute(
+        """UPDATE review_drafts SET status='published'
+           WHERE id=%s AND group_id=%s AND message_id=%s AND status='pending' RETURNING update_id""",
+        (draft, group, message),
+    )
+    approved = cur.fetchone()
+    if not approved:
+        raise HTTPException(
+            409, "Объявление уже обработано или изменилось. Обновите очередь."
+        )
     targets = [f.target for f in fields if f.target is not None]
     if len(set(targets)) != len(targets):
         raise HTTPException(422, "Выберите разные задания для переноса.")
@@ -135,9 +185,9 @@ def publish(cur, group, message, fields):
         values = (subject, task.title, task.description, task.due_date, task.due_time)
         if task.target is None:
             cur.execute(
-                """INSERT INTO assignments(subject_id,title,description,due_date,due_time,group_id,origin_id)
-                VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-                (*values, group, message),
+                """INSERT INTO assignments(subject_id,title,description,due_date,due_time,group_id,origin_id,origin_update_id)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (*values, group, message, approved["update_id"]),
             )
             assignment = cur.fetchone()["id"]
         else:
@@ -220,6 +270,7 @@ def ingest(cur, update, required_group=None):
     if not cur.fetchone():
         return {"status": "duplicate"}
     cur.execute("UPDATE sources SET last_seen=now() WHERE id=%s", (source["id"],))
+    thread_id = message_thread(cur, source["id"], envelope)
     cur.execute(
         "SELECT * FROM messages WHERE source_id=%s AND message_id=%s",
         (source["id"], message_id),
@@ -230,13 +281,26 @@ def ingest(cur, update, required_group=None):
     command = command_name(envelope.get("text"))
     if not prior and (not body.strip() or command):
         return {"status": "ignored"}
-    link = source_link(chat, message_id)
+    thread_id = thread_id or (prior["thread_id"] if prior else None)
+    link = source_link(chat, message_id, thread_id)
     cur.execute(
-        """INSERT INTO messages(group_id,source_id,message_id,sent_at,revised_at,last_update,body,link)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(source_id,message_id) DO UPDATE SET
-        revised_at=excluded.revised_at,last_update=excluded.last_update,body=excluded.body,link=excluded.link
+        """INSERT INTO messages(group_id,source_id,message_id,sent_at,revised_at,last_update,body,link,chat_title,thread_id)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(source_id,message_id) DO UPDATE SET
+        revised_at=excluded.revised_at,last_update=excluded.last_update,body=excluded.body,link=COALESCE(excluded.link,messages.link),
+        chat_title=COALESCE(excluded.chat_title,messages.chat_title),thread_id=excluded.thread_id
         RETURNING id,sent_at""",
-        (group, source["id"], message_id, sent, revised, update_id, body, link),
+        (
+            group,
+            source["id"],
+            message_id,
+            sent,
+            revised,
+            update_id,
+            body,
+            link,
+            chat.get("title") or None,
+            thread_id,
+        ),
     )
     record = cur.fetchone()
     message = record["id"]
@@ -248,7 +312,7 @@ def ingest(cur, update, required_group=None):
         "SELECT name FROM subjects WHERE group_id=%s ORDER BY length(name) DESC",
         (group,),
     )
-    fields, safe = extract(
+    fields, structured = extract(
         body, record["sent_at"], source["timezone"], [s["name"] for s in cur.fetchall()]
     )
     cur.execute(
@@ -261,20 +325,17 @@ def ingest(cur, update, required_group=None):
     if existing:
         matches = {(x["subject"], x["title"]): x for x in existing}
         keys = [(x["subject"], x["title"]) for x in fields]
-        safe = safe and keys == [(x["subject"], x["title"]) for x in existing]
         for row, key in zip(fields, keys):
             if key in matches:
                 row.update(target=matches[key]["id"], revision=matches[key]["revision"])
         if len(fields) == len(existing) == 1 and fields[0]["target"] is None:
             fields[0].update(target=existing[0]["id"], revision=existing[0]["revision"])
-    if safe and not command:
-        publish(cur, group, message, [TaskFields(**row) for row in fields])
-        return {"status": "published", "count": len(fields)}
-    reason = (
-        "Сверьте изменения с опубликованными заданиями."
-        if existing or MOVING.search(body)
-        else "Уточните формулировки и сроки."
-    )
+    if existing or MOVING.search(body):
+        reason = "Сверьте изменения с опубликованными заданиями."
+    elif structured:
+        reason = "Проверьте задание перед публикацией."
+    else:
+        reason = "Уточните формулировки и сроки."
     cur.execute(
         """INSERT INTO review_drafts(group_id,message_id,update_id,fields,reason)
         VALUES(%s,%s,%s,%s,%s)""",

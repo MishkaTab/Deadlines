@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .db import db
-from .ingest import ingest
+from .ingest import TaskFields, ingest, publish_review
 
 DEMO_CHAT = -10124001
 PEOPLE = [
@@ -135,10 +135,17 @@ def seed():
             }
             ingest(cur, packet, group)
             cur.execute(
-                "UPDATE assignments SET description=%s WHERE group_id=%s AND title=%s RETURNING id",
-                (description, group, title),
+                "SELECT id,message_id,fields FROM review_drafts WHERE group_id=%s AND update_id=%s",
+                (group, i),
             )
-            task = cur.fetchone()["id"]
+            draft = cur.fetchone()
+            fields = TaskFields(**{**draft["fields"][0], "description": description})
+            publish_review(cur, group, draft["id"], draft["message_id"], [fields])
+            cur.execute(
+                "SELECT assignment_id FROM message_tasks WHERE message_id=%s",
+                (draft["message_id"],),
+            )
+            task = cur.fetchone()["assignment_id"]
             if i >= 7:
                 for user in people[:2]:
                     cur.execute(

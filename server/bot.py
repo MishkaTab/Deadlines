@@ -31,7 +31,8 @@ def upcoming(cur, account):
     now = datetime.now(timezone.utc)
     today = now.astimezone(ZoneInfo(zone)).date()
     cur.execute(
-        """SELECT a.title,s.name AS subject,a.due_date,a.due_time FROM assignments a
+        """SELECT a.title,s.name AS subject,a.due_date,a.due_time,m.source_label FROM assignments a
+           JOIN telegram_message_sources m ON m.id=a.origin_id
            JOIN subjects s ON s.id=a.subject_id
            WHERE a.group_id=%s AND a.due_date >= %s AND NOT EXISTS (
              SELECT 1 FROM completions c WHERE c.assignment_id=a.id AND c.user_id=%s
@@ -56,7 +57,8 @@ def upcoming(cur, account):
         # Bound the preview even when every character takes two UTF-16 code units.
         title = preview(row["title"], 180)
         subject = preview(row["subject"], 80)
-        lines.append(f"{due} — {title}\n{subject}")
+        source = preview(row["source_label"], 90)
+        lines.append(f"{due} — {title}\n{subject} · {source}")
     return "\n\n".join(lines)
 
 

@@ -569,6 +569,9 @@ select option {
   color: #89bdff;
 }
 .task-title small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   margin-top: 3px;
 }
 .task-date {
@@ -906,6 +909,9 @@ dd {
   padding: 22px;
   gap: 25px;
   align-items: start;
+}
+.original {
+  overflow-wrap: anywhere;
 }
 .original .kicker {
   margin: 0 0 12px;

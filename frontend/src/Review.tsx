@@ -38,6 +38,7 @@ function Editor({
       selected: true,
     })),
   );
+  const [topicName, setTopicName] = useState('');
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   function edit(i: number, patch: Partial<Fields & { selected: boolean }>) {
@@ -95,7 +96,9 @@ function Editor({
       await api(
         '/review/' + draft.id + (dismiss ? '/dismiss' : '/publish'),
         'POST',
-        dismiss ? undefined : { tasks },
+        dismiss
+          ? undefined
+          : { tasks, topic_name: draft.topic_name ? undefined : topicName.trim() || undefined },
       );
       finished(dismiss ? 'Объявление отклонено.' : 'Задания опубликованы.');
     } catch (e) {
@@ -109,7 +112,7 @@ function Editor({
       <div className="original">
         <div className="kicker">
           <Icon name="send" size={16} />
-          Объявление
+          Источник в Telegram
         </div>
         <h3>{draft.label}</h3>
         <p className="muted small">
@@ -136,6 +139,19 @@ function Editor({
             <option key={s.id}>{s.name}</option>
           ))}
         </datalist>
+        {draft.thread_id && !draft.topic_name && (
+          <div className="fields">
+            <label>
+              Название темы в Telegram (если известно)
+              <input
+                maxLength={128}
+                value={topicName}
+                disabled={busy}
+                onChange={(e) => setTopicName(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
         {rows.map((row, i) => (
           <fieldset key={i} disabled={busy}>
             <legend>

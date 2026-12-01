@@ -9,7 +9,9 @@ it('validates the date on each selected split row and submits the entered local 
     has_existing: false,
     reason: 'Уточните сроки.',
     body: 'Подготовить схему и отчёт',
-    label: 'Объявления',
+    label: 'ИВТ · Тема №12',
+    thread_id: 12,
+    topic_name: null,
     sent_at: '2026-11-29T10:00:00Z',
     link: null,
     message_id: 51,
@@ -53,6 +55,10 @@ it('validates the date on each selected split row and submits the entered local 
   try {
     render(<Review data={data} onChange={finished} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Добавить задание' }));
+    expect(screen.getByRole('heading', { name: 'ИВТ · Тема №12' })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Название темы в Telegram/), {
+      target: { value: 'Лабораторные' },
+    });
     fireEvent.change(screen.getAllByLabelText('Название')[1], { target: { value: 'Отчёт' } });
     fireEvent.change(screen.getAllByLabelText('Дата сдачи')[1], {
       target: { value: '31.11.2026' },
@@ -71,6 +77,7 @@ it('validates the date on each selected split row and submits the entered local 
     });
     fireEvent.click(screen.getByRole('button', { name: 'Опубликовать выбранные' }));
     await waitFor(() => expect(finished).toHaveBeenCalled());
+    expect(posted.mock.calls[0][0].topic_name).toBe('Лабораторные');
     expect(
       posted.mock.calls[0][0].tasks.map((t: { due_date: string; due_time: string | null }) => [
         t.due_date,

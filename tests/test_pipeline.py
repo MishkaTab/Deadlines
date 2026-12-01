@@ -27,12 +27,14 @@ def tasks(client):
     return response.json()["tasks"]
 
 
-def test_retries_edit_history_and_personal_state(browser):
+def test_retries_edit_history_and_personal_state(browser, approve_message):
     reviewer, anna, ivan = browser(), browser("anna"), browser("ivan")
     data = fixture("structured")
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda _: send(reviewer, data), range(4)))
-    assert sorted(results) == ["duplicate"] * 3 + ["published"]
+    assert sorted(results) == ["duplicate"] * 3 + ["review"]
+    assert not any(t["message_id"] == 701 for t in tasks(anna))
+    approve_message(reviewer, 701)
     matched = [t for t in tasks(anna) if t["message_id"] == 701]
     assert len(matched) == 1
     task = matched[0]
@@ -42,7 +44,10 @@ def test_retries_edit_history_and_personal_state(browser):
         saved
         and anna.put(endpoint, json={"done": True}).json()["completed_at"] == saved
     )
-    assert send(reviewer, fixture("edit")) == "published"
+    assert send(reviewer, fixture("edit")) == "review"
+    unchanged = next(t for t in tasks(anna) if t["id"] == task["id"])
+    assert unchanged["due_date"] == task["due_date"] and not unchanged["changes"]
+    approve_message(reviewer, 701)
     updated = [t for t in tasks(anna) if t["message_id"] == 701]
     assert len(updated) == 1
     changed = updated[0]
@@ -82,12 +87,13 @@ def test_ambiguous_split_publish_once_and_dismiss(browser):
     assert r.get("/api/review").json() == []
 
 
-def test_uncertain_edit_and_link_rescheduling(browser):
+def test_uncertain_edit_and_link_rescheduling(browser, approve_message):
     r = browser()
     data = fixture("structured")
     lines = ["Физика | Лабораторная | 11.12.2026", "Физика | Практика | 12.12.2026"]
     data["channel_post"]["text"] = "\n".join(lines)
-    assert send(r, data) == "published"
+    assert send(r, data) == "review"
+    approve_message(r, 701)
     initial = [t for t in tasks(r) if t["message_id"] == 701]
     edit = fixture("edit")
     edit["edited_channel_post"]["text"] = "\n".join(reversed(lines))
@@ -130,7 +136,8 @@ def test_uncertain_edit_and_link_rescheduling(browser):
     notice["edited_message"].update(
         edit_date=1795950000, text="Физика | Лабораторная | 20.12.2026"
     )
-    assert send(r, notice) == "published"
+    assert send(r, notice) == "review"
+    approve_message(r, 702)
     assert next(t for t in tasks(r) if t["id"] == old["id"])["due_date"] == "2026-12-20"
 
 
@@ -168,12 +175,13 @@ def test_time_boundaries_and_parser():
     )
 
 
-def test_caption_revisions_keep_provenance(browser):
+def test_caption_revisions_keep_provenance(browser, approve_message):
     r = browser()
     msg = fixture("structured")
     post = msg["channel_post"]
     post["caption"] = post.pop("text")
-    assert send(r, msg) == "published"
+    assert send(r, msg) == "review"
+    approve_message(r, 701)
     edit = fixture("edit")
     edit["edited_channel_post"]["caption"] = "Физика: задание на завтра"
     del edit["edited_channel_post"]["text"]
@@ -200,13 +208,14 @@ def test_fresh_migrations_and_seed_are_repeatable(browser):
         )
 
 
-def test_uncertain_edit_requires_explicit_identity_decision(browser):
+def test_uncertain_edit_requires_explicit_identity_decision(browser, approve_message):
     r = browser()
     original = fixture("structured")
     original["channel_post"]["text"] = (
         "Физика | Отчёт | 04.12.2026\nФизика | Доклад | 05.12.2026"
     )
-    send(r, original)
+    assert send(r, original) == "review"
+    approve_message(r, 701)
     edit = fixture("edit")
     edit["edited_channel_post"]["text"] = "Физика | Новый вариант | 06.12.2026"
     assert send(r, edit) == "review"
@@ -223,3 +232,98 @@ def test_uncertain_edit_requires_explicit_identity_decision(browser):
     assert r.post(url, json={"tasks": [fields]}).status_code == 200
     after = [t for t in tasks(r) if t["message_id"] == 701]
     assert {t["id"] for t in prior} == {t["id"] for t in after}
+
+
+def test_topic_provenance_on_draft_task_and_edit(browser, approve_message):
+    reviewer, student = browser(), browser("anna")
+    chat = {
+        "id": -10124001,
+        "type": "supergroup",
+        "title": "Поток ИВТ",
+        "username": "study_club",
+        "is_forum": True,
+    }
+
+    def packet(seq, message, **content):
+        return {
+            "update_id": 80000 + seq,
+            "message": {
+                "message_id": message,
+                "date": 1795942800 + seq,
+                "chat": chat,
+                "message_thread_id": 80,
+                "is_topic_message": True,
+                **content,
+            },
+        }
+
+    original = packet(1, 701, text="Физика | Отчёт | 15.12.2026")
+    assert send(reviewer, original) == "review"
+    draft = reviewer.get("/api/review").json()[-1]
+    assert draft["label"] == "Поток ИВТ · Тема №80"
+    assert draft["link"] == "https://t.me/study_club/701?thread=80"
+    created = packet(2, 80, forum_topic_created={"name": "Лабораторные"})
+    assert send(reviewer, created) == "ignored"
+    draft = approve_message(reviewer, 701, topic_name="Устаревший ввод")
+    assert draft["label"] == "Поток ИВТ · Лабораторные"
+    rename = packet(3, 702, forum_topic_edited={"name": "Лабораторные по физике"})
+    assert send(reviewer, rename) == "ignored"
+    quoted = packet(
+        4,
+        703,
+        text="Физика | Семинар | 21.12.2026",
+        reply_to_message=created["message"],
+    )
+    assert send(reviewer, quoted) == "review"
+    draft = reviewer.get("/api/review").json()[-1]
+    assert draft["topic_name"] == "Лабораторные по физике"
+    assert reviewer.post(f"/api/review/{draft['id']}/dismiss").is_success
+    edit = packet(5, 701, text="Физика | Отчёт | 18.12.2026", edit_date=1795942900)
+    edit["edited_message"] = edit.pop("message")
+    assert send(reviewer, edit) == "review"
+    task = next(t for t in tasks(student) if t["message_id"] == 701)
+    assert (
+        task["source"] == "Поток ИВТ · Лабораторные по физике"
+        and task["due_date"] == "2026-12-15"
+    )
+    approve_message(reviewer, 701)
+    updated = next(t for t in tasks(student) if t["id"] == task["id"])
+    assert updated["changes"][0]["source"] == updated["source"] == task["source"]
+    assert updated["due_date"] == "2026-12-18"
+
+
+def test_unseen_topic_name_and_replaced_draft(browser, approve_message):
+    r, student = browser(), browser("anna")
+    data = fixture("structured")
+    post = data["channel_post"]
+    post.update(message_thread_id=41, is_topic_message=True)
+    post["chat"].update(type="supergroup", title="Чат потока")
+    assert send(r, data) == "review"
+    old = r.get("/api/review").json()[-1]
+    data["update_id"] += 150
+    data["edited_message"] = data.pop("channel_post")
+    post.update(edit_date=post["date"] + 60, text="Физика | Новая версия | 10.12.2026")
+    assert send(r, data) == "review"
+    path = f"/api/review/{old['id']}/publish"
+    assert r.post(path, json={"tasks": old["fields"]}).status_code == 409
+    assert not any(t["message_id"] == 701 for t in tasks(student))
+    approve_message(r, 701, topic_name="Семинары")
+    (task,) = [t for t in tasks(student) if t["message_id"] == 701]
+    assert task["original_text"] == post["text"]
+    assert (task["title"], task["source"]) == ("Новая версия", "Чат потока · Семинары")
+    with db() as cur:
+        cur.execute("SELECT id FROM sources WHERE chat_id=%s", (post["chat"]["id"],))
+        source = cur.fetchone()["id"]
+        cur.execute(
+            "INSERT INTO sources(group_id,chat_id,label) SELECT group_id,123456,'Другой чат' FROM sources WHERE id=%s RETURNING id",
+            (source,),
+        )
+        other = cur.fetchone()["id"]
+        cur.execute(
+            "INSERT INTO telegram_topics(source_id,thread_id,name) VALUES(%s,41,'Чужая тема')",
+            (other,),
+        )
+    assert (
+        next(t for t in tasks(student) if t["id"] == task["id"])["source"]
+        == task["source"]
+    )

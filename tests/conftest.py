@@ -59,3 +59,19 @@ def browser(sandbox):
     yield login
     for client in clients:
         client.close()
+
+
+@pytest.fixture
+def approve_message():
+    def approve(reviewer, message_id, **extra):
+        drafts = reviewer.get("/api/review").json()
+        (draft,) = [d for d in drafts if d["message_id"] == message_id]
+        response = reviewer.post(
+            f"/api/review/{draft['id']}/publish",
+            json={"tasks": draft["fields"], **extra},
+            headers={"X-Sroki-Request": "1"},
+        )
+        assert response.status_code == 200, response.text
+        return draft
+
+    return approve
