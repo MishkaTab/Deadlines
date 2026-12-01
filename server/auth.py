@@ -7,7 +7,8 @@ from urllib.parse import urlencode
 import httpx
 import jwt
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel
 
 from .db import db, demo, telegram_membership
 
@@ -93,16 +94,54 @@ def logout(request: Request, response: Response):
     return {"ok": True}
 
 
+class Invitation(BaseModel):
+    token: str
+
+
+def valid_invitation(cur, invite_digest):
+    cur.execute(
+        """SELECT g.id AS group_id,g.name FROM group_invites i JOIN study_groups g ON g.id=i.group_id
+           WHERE i.digest=%s AND i.expires_at>clock_timestamp() AND NOT g.is_demo FOR SHARE OF i""",
+        (invite_digest,),
+    )
+    return cur.fetchone()
+
+
+INVALID_INVITE = "Срок приглашения истёк или ссылка отозвана. Попросите у администратора новую ссылку."
+
+
+@router.post("/invites/preview")
+def preview_invite(invite: Invitation):
+    if demo():
+        raise HTTPException(404, "Приглашения доступны в рабочей версии.")
+    with db() as cur:
+        group = valid_invitation(cur, digest(invite.token))
+        if not group:
+            raise HTTPException(410, INVALID_INVITE)
+        return {"group_name": group["name"]}
+
+
+@router.post("/invites/start")
+def join_login(invite: Invitation):
+    return login_response(digest(invite.token))
+
+
 @router.get("/auth/telegram")
 def start_login():
+    return login_response()
+
+
+def login_response(invite_digest=None):
     if demo():
         raise HTTPException(404, "В демо выберите учебный профиль.")
     state, browser, verifier = [secrets.token_urlsafe(32) for _ in range(3)]
     with db() as cur:
+        if invite_digest and not valid_invitation(cur, invite_digest):
+            raise HTTPException(410, INVALID_INVITE)
         cur.execute("DELETE FROM login_attempts WHERE expires<=now()")
         cur.execute(
-            "INSERT INTO login_attempts(state,browser_digest,verifier) VALUES(%s,%s,%s)",
-            (state, digest(browser), verifier),
+            "INSERT INTO login_attempts(state,browser_digest,verifier,invite_digest) VALUES(%s,%s,%s,%s)",
+            (state, digest(browser), verifier, invite_digest),
         )
     challenge = (
         base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
@@ -120,7 +159,8 @@ def start_login():
             code_challenge_method="S256",
         )
     )
-    response = RedirectResponse(ISSUER + "/auth?" + query)
+    url = ISSUER + "/auth?" + query
+    response = JSONResponse({"url": url}) if invite_digest else RedirectResponse(url)
     response.set_cookie(
         "login_browser",
         browser,
@@ -144,7 +184,7 @@ def finish_login(request: Request, state: str = "", code: str = ""):
     with db() as cur:
         cur.execute(
             """DELETE FROM login_attempts WHERE state=%s AND browser_digest=%s AND expires>now()
-            RETURNING verifier""",
+            RETURNING verifier,invite_digest""",
             (state, digest(request.cookies.get("login_browser", ""))),
         )
         attempt = cur.fetchone()
@@ -178,7 +218,29 @@ def finish_login(request: Request, state: str = "", code: str = ""):
     except (httpx.HTTPError, jwt.PyJWTError, ValueError, TypeError, KeyError):
         return failure
     with db() as cur:
-        row = telegram_membership(cur, account)
+        if attempt["invite_digest"]:
+            group = valid_invitation(cur, attempt["invite_digest"])
+            if not group:
+                return RedirectResponse("/#join=", status_code=303)
+            profile_name = str(
+                claims.get("name") or claims.get("preferred_username") or ""
+            ).strip()
+            name = profile_name[:200] or f"Студент {account}"
+            cur.execute(
+                """INSERT INTO users(telegram_id,name) VALUES(%s,%s) ON CONFLICT(telegram_id)
+                   DO UPDATE SET telegram_id=excluded.telegram_id RETURNING id""",
+                (account, name),
+            )
+            user_id = cur.fetchone()["id"]
+            cur.execute(
+                """INSERT INTO memberships(group_id,user_id,role,last_invite_login) VALUES(%s,%s,'student',clock_timestamp())
+                   ON CONFLICT(group_id,user_id) DO UPDATE SET last_invite_login=excluded.last_invite_login
+                   RETURNING group_id,user_id""",
+                (group["group_id"], user_id),
+            )
+            row = cur.fetchone()
+        else:
+            row = telegram_membership(cur, account)
         if not row:
             return RedirectResponse("/?login=membership", status_code=303)
         response = RedirectResponse("/", status_code=303)

@@ -1,4 +1,6 @@
+import os
 import secrets
+import sys
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
@@ -9,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from server import auth
+from server import admin, auth
 from server.app import app
 from server.auth import digest
 from server.db import db
@@ -76,8 +78,6 @@ def test_student_review_and_csrf(browser):
 
 
 def test_group_isolation_and_webhook(sandbox, monkeypatch):
-    import os
-
     connected(monkeypatch)
     with db() as cur:
         first = provision(cur, "Группа А", 9001)
@@ -141,26 +141,17 @@ def test_group_isolation_and_webhook(sandbox, monkeypatch):
     assert b.get("/api/dashboard").status_code == 401
 
 
-@pytest.mark.parametrize(
-    "scenario", ["valid", "wrong_audience", "unlisted", "expired", "wrong_browser"]
-)
-def test_oidc_callback(sandbox, monkeypatch, scenario):
-    connected(monkeypatch)
-    with db() as cur:
-        provision(cur, "Группа А", 9001)
-    c = client()
-    redirect = c.get("/api/auth/telegram")
-    params = parse_qs(urlparse(redirect.headers["location"]).query)
-    assert params["code_challenge_method"] == ["S256"]
+def mock_telegram(monkeypatch, account, *, audience="34567", expired=False):
     now = int(datetime.now(timezone.utc).timestamp())
     signing = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     claims = {
         "iss": auth.ISSUER,
-        "aud": "bad" if scenario == "wrong_audience" else "34567",
+        "aud": audience,
         "iat": now - 90,
-        "exp": now - 10 if scenario == "expired" else now + 180,
+        "exp": now - 10 if expired else now + 180,
         "sub": "subject",
-        "id": 9002 if scenario == "unlisted" else 9001,
+        "id": account,
+        "name": "Анна Соколова",
     }
     token = jwt.encode(claims, signing, algorithm="RS256")
     monkeypatch.setattr(
@@ -176,6 +167,25 @@ def test_oidc_callback(sandbox, monkeypatch, scenario):
         )
 
     monkeypatch.setattr(auth.httpx, "post", exchange)
+
+
+@pytest.mark.parametrize(
+    "scenario", ["valid", "wrong_audience", "unlisted", "expired", "wrong_browser"]
+)
+def test_oidc_callback(sandbox, monkeypatch, scenario):
+    connected(monkeypatch)
+    with db() as cur:
+        provision(cur, "Группа А", 9001)
+    c = client()
+    redirect = c.get("/api/auth/telegram")
+    params = parse_qs(urlparse(redirect.headers["location"]).query)
+    assert params["code_challenge_method"] == ["S256"]
+    mock_telegram(
+        monkeypatch,
+        9002 if scenario == "unlisted" else 9001,
+        audience="bad" if scenario == "wrong_audience" else "34567",
+        expired=scenario == "expired",
+    )
     callback = "/api/auth/callback?code=local-test&state=" + params["state"][0]
     if scenario == "wrong_browser":
         c = client()
@@ -202,3 +212,163 @@ def test_production_refuses_demo(monkeypatch):
     with pytest.raises(RuntimeError, match="Production requires"):
         with TestClient(app):
             pass
+
+
+def invite(monkeypatch, capsys, group):
+    monkeypatch.setattr(sys, "argv", ["admin", "invite", group])
+    admin.main()
+    url = urlparse(capsys.readouterr().out.strip())
+    assert (
+        url.scheme == "https"
+        and url.netloc == "testserver"
+        and url.path == "/"
+        and not url.query
+    )
+    return parse_qs(url.fragment)["join"][0]
+
+
+def start_invitation(c, token):
+    response = c.post("/api/invites/start", json={"token": token})
+    assert response.status_code == 200
+    url = response.json()["url"]
+    assert url.startswith(auth.ISSUER + "/auth?") and token not in url
+    return (
+        "/api/auth/callback?code=local-test&state="
+        + parse_qs(urlparse(url).query)["state"][0]
+    )
+
+
+def test_enrollment_and_group_deadlines(sandbox, monkeypatch, capsys):
+    connected(monkeypatch)
+    with db() as cur:
+        provision(cur, "Первая группа", 7001)
+        provision(cur, "Вторая группа", 7002)
+    c = client()
+    headers = {"X-Telegram-Bot-Api-Secret-Token": os.environ["TELEGRAM_WEBHOOK_SECRET"]}
+    for number, title in [(7001, "Чужая работа"), (7002, "Сдать отчёт")]:
+        packet = {
+            "update_id": number,
+            "channel_post": {
+                "date": 1800000000,
+                "message_id": 1,
+                "chat": {"id": -number, "type": "channel"},
+                "text": f"Физика | {title} | 11.03.2099 18:00",
+            },
+        }
+        assert (
+            c.post("/api/telegram/webhook", headers=headers, json=packet).json()[
+                "status"
+            ]
+            == "published"
+        )
+    token = invite(monkeypatch, capsys, "Вторая группа")
+    assert c.post("/api/invites/preview", json={"token": token}).json() == {
+        "group_name": "Вторая группа"
+    }
+    callback = start_invitation(c, token)
+    assert c.get("/api/dashboard").status_code == 401
+    mock_telegram(monkeypatch, 7010)
+    assert c.get(callback).headers["location"] == "/"
+    assert c.get(callback).headers["location"] == "/?login=failed"
+    dashboard = c.get("/api/dashboard").json()
+    me = dashboard["me"]
+    assert (me["name"], me["role"], me["group_name"]) == (
+        "Анна Соколова",
+        "student",
+        "Вторая группа",
+    )
+    assert [t["title"] for t in dashboard["tasks"]] == ["Сдать отчёт"]
+    assert c.get("/api/review").status_code == 403
+    task = dashboard["tasks"][0]
+    cmd = {
+        "update_id": 7013,
+        "message": {
+            "date": 1800000000,
+            "message_id": 3,
+            "chat": {"type": "private", "id": 7010},
+            "from": {"id": 7010, "is_bot": False},
+            "text": "/deadlines",
+        },
+    }
+    reply = c.post("/api/telegram/webhook", headers=headers, json=cmd).json()["text"]
+    assert "Сдать отчёт" in reply and "Чужая работа" not in reply
+    assert c.put(
+        f"/api/assignments/{task['id']}/completion", json={"done": True}
+    ).is_success
+    assert c.get(start_invitation(c, token)).headers["location"] == "/"
+    repeated = c.get("/api/dashboard").json()
+    assert (
+        repeated["me"]["user_id"] == me["user_id"]
+        and repeated["tasks"][0]["completed_at"]
+    )
+    for account, role in [(7001, "student"), (7002, "reviewer")]:
+        existing = client()
+        mock_telegram(monkeypatch, account)
+        assert (
+            existing.get(start_invitation(existing, token)).headers["location"] == "/"
+        )
+        result = existing.get("/api/dashboard").json()
+        assert result["me"]["role"] == role and result["me"]["name"] == "Редактор"
+        assert result["tasks"][0]["completed_at"] is None
+    monkeypatch.setattr(sys, "argv", ["admin", "revoke-invite", "Вторая группа"])
+    admin.main()
+    assert c.get("/api/dashboard").json()["me"] == me
+    fresh = client()
+    mock_telegram(monkeypatch, 7001)
+    location = fresh.get("/api/auth/telegram").headers["location"]
+    state = parse_qs(urlparse(location).query)["state"][0]
+    assert (
+        fresh.get(
+            "/api/auth/callback", params={"state": state, "code": "local-test"}
+        ).headers["location"]
+        == "/"
+    )
+    assert fresh.get("/api/dashboard").json()["me"]["group_name"] == "Вторая группа"
+
+
+@pytest.mark.parametrize(
+    "invalidation", ["expiry", "rotation", "revocation", "bad_identity"]
+)
+def test_invite_rechecked_at_callback(sandbox, monkeypatch, capsys, invalidation):
+    connected(monkeypatch)
+    with db() as cur:
+        provision(cur, "Физфак", 7100)
+    token = invite(monkeypatch, capsys, "Физфак")
+    c = client()
+    callback = start_invitation(c, token)
+    mock_telegram(monkeypatch, 7101, expired=invalidation == "bad_identity")
+    if invalidation == "rotation":
+        new_token = invite(monkeypatch, capsys, "Физфак")
+        assert new_token != token
+        assert c.post("/api/invites/preview", json={"token": new_token}).is_success
+    elif invalidation == "revocation":
+        monkeypatch.setattr(sys, "argv", ["admin", "revoke-invite", "Физфак"])
+        admin.main()
+    elif invalidation == "expiry":
+        with db() as cur:
+            cur.execute(
+                "UPDATE group_invites SET expires_at=now() - interval '1 second' WHERE digest=%s",
+                (digest(token),),
+            )
+    if invalidation != "bad_identity":
+        for endpoint in ["preview", "start"]:
+            assert (
+                c.post("/api/invites/" + endpoint, json={"token": token}).status_code
+                == 410
+            )
+    expected = "/?login=failed" if invalidation == "bad_identity" else "/#join="
+    assert c.get(callback).headers["location"] == expected
+    assert c.get("/api/dashboard").status_code == 401
+    with db() as cur:
+        cur.execute("SELECT 1 FROM users WHERE telegram_id=7101")
+        assert cur.fetchone() is None
+
+
+def test_no_invite_enrollment_in_demo(sandbox):
+    for endpoint in ["preview", "start"]:
+        assert (
+            client()
+            .post("/api/invites/" + endpoint, json={"token": "example"})
+            .status_code
+            == 404
+        )

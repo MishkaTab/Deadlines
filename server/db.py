@@ -50,7 +50,7 @@ def telegram_membership(cur, account):
     cur.execute(
         """SELECT m.*,g.timezone FROM memberships m JOIN users u ON u.id=m.user_id
            JOIN study_groups g ON g.id=m.group_id
-           WHERE u.telegram_id=%s AND NOT g.is_demo ORDER BY g.id LIMIT 1""",
+           WHERE u.telegram_id=%s AND NOT g.is_demo ORDER BY m.last_invite_login DESC NULLS LAST,g.id LIMIT 1""",
         (account,),
     )
     return cur.fetchone()

@@ -59,24 +59,42 @@ Use a separate deployment/database for real students. The app can connect to an 
    docker compose exec app python -m server.admin webhook
    ```
 
-   Open the bot's private chat and send `/start`. The **Открыть кабинет** button should lead to your public HTTPS origin. Send `/id` to see the numeric Telegram ID needed for enrollment. You can rerun the registration command after changing the public URL or webhook secret.
+   Open the bot's private chat and send `/start`. The **Открыть кабинет** button should lead to your public HTTPS origin. The first reviewer can send `/id` to see the numeric Telegram user ID needed for their role. You can rerun the registration command after changing the public URL or webhook secret.
 
 3. Add the bot to the source group. For ordinary group announcements, make the bot an administrator or disable group privacy in BotFather and re-add it as needed. For channels, add it to the channel with access to posts. A privacy-enabled regular group bot receives a limited set of commands, replies and service updates. Plan around new deliveries after setup. Bots do not provide a historical chat import. [Telegram bot visibility FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
-4. Provision the study group, the first reviewer, the students and the allowed source. Set the shell variables below to the numeric Telegram **user IDs** shown by `/id` in each person's private bot chat, and the numeric source **chat ID** from your group's Telegram administration or a Bot API update. Use a different group name from the demo when sharing a development database.
+4. Create the study group, assign its first reviewer and connect the source. Set `REVIEWER_TELEGRAM_ID` to the numeric **user ID** returned by `/id` and `SOURCE_CHAT_ID` to the numeric **chat ID** for the announcement group or channel. Use a different group name from the demo when sharing a development database.
 
 ```sh
 docker compose exec app python -m server.admin group 'ИВТ-2-26' --timezone Europe/Moscow
 docker compose exec app python -m server.admin member 'ИВТ-2-26' "$REVIEWER_TELEGRAM_ID" 'Мария Иванова' reviewer
-docker compose exec app python -m server.admin member 'ИВТ-2-26' "$STUDENT_TELEGRAM_ID" 'Никита Петров' student
 docker compose exec app python -m server.admin source 'ИВТ-2-26' "$SOURCE_CHAT_ID" 'Объявления группы'
 ```
 
-The owner CLI runs on the server; there is no public endpoint for granting membership. Re-running the member command updates the name and role. Each source chat belongs to one study group. A session selects the first provisioned group for that account. Provision each student in their intended cohort.
+5. Issue an invitation on the server and share the printed link in the intended group's chat.
 
-5. Open the HTTPS site and choose **Войти через Telegram**. The server binds a one-time state to a browser cookie, exchanges an authorization code using PKCE, validates the ID token signature, issuer, audience and expiry, and looks up the signed numeric Telegram ID in the membership table. Sessions use random opaque tokens, hashed in the database, with 14-day expiry and HttpOnly, Secure, SameSite=Lax cookies. Requests check current membership and role. Revoking membership invalidates its sessions.
+   ```sh
+   docker compose exec app python -m server.admin invite 'ИВТ-2-26' --days 7
+   ```
+
+   Students open the link, check the group name and select **Вступить через Telegram**. The server verifies their Telegram identity, creates their profile on first use and grants the student role in this group. They immediately see its published assignments. Returning students can use **Войти через Telegram** on the home page. An account in several groups opens the most recently joined by invitation on ordinary sign-in and in the bot. Accounts with only manually provisioned memberships default to the earliest created group.
+
 6. Post an announcement in the configured chat, then edit its deadline. The webhook registration subscribes to `message`, `channel_post`, `edited_message`, and `edited_channel_post`. Telegram sends updates to `/api/telegram/webhook`. The server checks the secret header on every delivery and the configured source chat ID before importing announcements. Keep stable HTTPS ingress. A webhook and long polling cannot consume the same bot stream at the same time. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook)
 
 The source panel reports the last accepted delivery or that it is waiting for its first announcement. It describes observed delivery, without probing Telegram on every dashboard visit. Demo login and fixture routes return 404 in connected mode. Production startup rejects demo mode.
+
+### Managing invitations
+
+The owner CLI issues one current multi-use invitation per group. The default lifetime is seven days, with a configurable range of 1–365 days. Anyone with the link and a verified Telegram account can enroll, including someone who receives a forwarded link. Sharing the invitation in a private chat limits its initial audience. Telegram chat membership is not checked. To admit specific students individually, the owner can use the existing `member` command instead.
+
+Running `invite` again replaces the group's link. To stop new enrollments immediately, run:
+
+```sh
+docker compose exec app python -m server.admin revoke-invite 'ИВТ-2-26'
+```
+
+Expiration, rotation and revocation also apply to students still completing Telegram sign-in. Existing members retain access. Redeeming a link preserves an existing member's role and completion history. Only the owner CLI can grant the reviewer role.
+
+The link contains a random token in its URL fragment. The site submits it to the backend to load the group name and begin sign-in. The database stores its hash. A one-time, browser-bound OIDC state and PKCE protect the callback. The server validates the ID token's signature, issuer, audience and expiry, then rechecks the invitation before granting membership. Sessions expire after 14 days and use opaque tokens in HttpOnly, Secure, SameSite=Lax cookies. The database stores a hash of each session token and checks live membership and role on access.
 
 ### Using the bot
 
@@ -87,7 +105,7 @@ The source panel reports the last accepted delivery or that it is waiting for it
 | `/deadlines` | Up to five upcoming, incomplete assignments from the sender's enrolled group, in deadline order |
 | `/help` | A short Russian command guide |
 
-Telegram delivers commands to the same FastAPI webhook that receives announcements. A personal deadline lookup checks the Telegram sender against the private chat ID and reads current membership and completions from PostgreSQL. Date-only tasks show the date; timed tasks show local group time. Completing a task on the website removes it from the next bot lookup. A student waiting for enrollment receives instructions to share their ID with the administrator.
+Telegram delivers commands to the same FastAPI webhook that receives announcements. A personal deadline lookup checks the Telegram sender against the private chat ID and reads current membership and completions from PostgreSQL. Date-only tasks show the date; timed tasks show local group time. Completing a task on the website removes it from the next bot lookup. A student waiting for enrollment is directed to request a group invitation.
 
 The webhook returns a Bot API `sendMessage` response to Telegram. It records the command update ID for retry deduplication. The button opens the regular website sign-in flow. Telegram handles the message delivery itself and does not return a delivery receipt for this response method. To check the live setup, send `/deadlines` from an enrolled student's private chat after posting a future assignment in a configured source. [Bot API webhook replies](https://core.telegram.org/bots/api#making-requests-when-getting-updates)
 
@@ -128,7 +146,7 @@ node scripts/demo.mjs --test
 docker compose config --quiet
 ```
 
-To run the same backend suite against full PostgreSQL, set `DATABASE_URL` to a **test database** whose role can create schemas and run `.venv/bin/python -m pytest -q tests`. The suite creates and drops only its generated schemas. It covers duplicate and concurrent delivery, edits, captions, reviewed splits and rescheduling, personal completion, date boundaries, role and group isolation, webhook authentication, and signed OIDC callbacks using local test keys. Frontend tests render React components and check filtering, date selection, 3/8 → 38%, empty states, completion/reopen, undo and failed-save rollback/retry.
+To run the same backend suite against full PostgreSQL, set `DATABASE_URL` to a **test database** whose role can create schemas and run `.venv/bin/python -m pytest -q tests`. The suite creates and drops only its generated schemas. It covers duplicate and concurrent delivery, edits, captions, reviewed splits and rescheduling, personal completion, date boundaries, role and group isolation, webhook authentication, signed OIDC callbacks using local test keys, self-service enrollment, and the handling of rotated, revoked and expired invitations. Frontend tests render React components and check filtering, date selection, 3/8 → 38%, empty states, completion/reopen, undo and failed-save rollback/retry, and the student invitation screen.
 
 The local checks use Telegram update fixtures and a simulated OIDC provider. Live sign-in, BotFather settings and external webhook delivery require the owner's credentials and an HTTPS host.
 

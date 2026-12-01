@@ -3,13 +3,15 @@
 import argparse
 import os
 import re
+import secrets
 import sys
 from zoneinfo import ZoneInfo
 
 import httpx
 
+from .auth import digest
 from .bot import COMMANDS
-from .db import db, migrate
+from .db import db, demo, migrate
 
 
 def main():
@@ -28,6 +30,15 @@ def main():
     source.add_argument("group")
     source.add_argument("chat_id", type=int)
     source.add_argument("label")
+    invite = commands.add_parser(
+        "invite", help="Issue or rotate a shared student enrollment link"
+    )
+    invite.add_argument("group")
+    invite.add_argument("--days", type=int, default=7)
+    revoke = commands.add_parser(
+        "revoke-invite", help="Revoke the current student invitation"
+    )
+    revoke.add_argument("group")
     commands.add_parser("webhook")
     args = ap.parse_args()
     migrate()
@@ -96,7 +107,24 @@ def main():
         if not row:
             sys.exit("Create the connected group first")
         group = row["id"]
-        if args.cmd == "member":
+        if args.cmd == "invite":
+            origin = os.getenv("PUBLIC_ORIGIN", "").rstrip("/")
+            if demo() or not origin.startswith("https://"):
+                sys.exit(
+                    "Invitations require connected mode and an HTTPS PUBLIC_ORIGIN"
+                )
+            if not 1 <= args.days <= 365:
+                sys.exit("Choose an invitation lifetime of 1 to 365 days")
+            token = secrets.token_urlsafe(32)
+            cur.execute(
+                """INSERT INTO group_invites(group_id,digest,expires_at)
+                VALUES(%s,%s,clock_timestamp() + %s * interval '1 day')
+                ON CONFLICT(group_id) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at""",
+                (group, digest(token), args.days),
+            )
+        elif args.cmd == "revoke-invite":
+            cur.execute("DELETE FROM group_invites WHERE group_id=%s", (group,))
+        elif args.cmd == "member":
             cur.execute(
                 """INSERT INTO users(telegram_id,name) VALUES(%s,%s) ON CONFLICT(telegram_id)
                 DO UPDATE SET name=excluded.name RETURNING id""",
@@ -115,6 +143,9 @@ def main():
             )
             if not cur.fetchone():
                 sys.exit("This chat belongs to another group")
+
+    if args.cmd == "invite":
+        print(f"{origin}/#join={token}")
 
 
 if __name__ == "__main__":
