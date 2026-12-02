@@ -1,18 +1,24 @@
 import base64
 import hashlib
+import logging
 import os
+import re
 import secrets
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 import jwt
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from .db import db, demo, telegram_membership
+from .chats import bot_link, refresh_subscriptions
+from .db import db, demo, registered_user, telegram_membership
+
+from .miniapp import LAUNCH_TTL, verified_launch
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 ISSUER = "https://oauth.telegram.org"
 keys = jwt.PyJWKClient(ISSUER + "/.well-known/jwks.json", timeout=8)
 
@@ -21,39 +27,65 @@ def digest(raw):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def session(cur, request, response, group, user):
+def session(cur, request, response, group, user, *, embedded=False):
+    cookie_name = "tg_sid" if embedded else "sid"
     token = secrets.token_urlsafe(32)
     cur.execute(
         "DELETE FROM sessions WHERE digest=%s OR expires<=now()",
-        (digest(request.cookies.get("sid", "")),),
+        (digest(request.cookies.get(cookie_name, "")),),
     )
     cur.execute(
         "INSERT INTO sessions(digest,group_id,user_id) VALUES(%s,%s,%s)",
         (digest(token), group, user),
     )
     response.set_cookie(
-        "sid",
+        cookie_name,
         token,
         httponly=True,
         secure=not demo(),
-        samesite="lax",
+        samesite="none" if embedded else "lax",
         max_age=14 * 86400,
     )
+    if embedded:
+        partition_cookie(response)
 
 
-def member(cur, request, reviewer=False):
+def partition_cookie(response):
+    # Python 3.13 cannot express Partitioned using set_cookie.
+    key, value = response.raw_headers[-1]
+    assert key == b"set-cookie"
+    response.raw_headers[-1] = (key, value + b"; Partitioned")
+
+
+def member(cur, request, reviewer=False, *, refresh=True):
     cur.execute(
-        """SELECT u.id AS user_id,u.name,m.role,g.id AS group_id,g.name AS group_name,g.timezone
-        FROM sessions s JOIN memberships m USING(group_id,user_id) JOIN users u ON u.id=m.user_id
-        JOIN study_groups g ON g.id=m.group_id
-        WHERE s.digest=%s AND s.expires>now() AND g.is_demo=%s""",
-        (digest(request.cookies.get("sid", "")), demo()),
+        """SELECT u.id AS user_id,u.name,u.telegram_id,g.id AS group_id,
+           coalesce(g.name,'Личный кабинет') AS group_name,coalesce(g.timezone,'Europe/Moscow') AS timezone
+           FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN study_groups g ON g.id=s.group_id
+           WHERE s.digest=%s AND s.expires>now() AND (u.telegram_id IS NULL)=%s
+           AND (s.group_id IS NULL OR g.is_demo=%s)""",
+        (
+            digest(request.cookies.get("tg_sid") or request.cookies.get("sid", "")),
+            demo(),
+            demo(),
+        ),
     )
     row = cur.fetchone()
     if not row:
-        raise HTTPException(401, "Войдите, чтобы увидеть задания своей группы.")
+        raise HTTPException(401, "Войдите через Telegram, чтобы открыть кабинет.")
+    account = row.pop("telegram_id")
+    if account and refresh:
+        refresh_subscriptions(cur, row["user_id"], account)
+    cur.execute(
+        """SELECT EXISTS(SELECT 1 FROM source_access WHERE user_id=%s AND can_review)
+           AS allowed""",
+        (row["user_id"],),
+    )
+    row["role"] = "reviewer" if cur.fetchone()["allowed"] else "student"
     if reviewer and row["role"] != "reviewer":
-        raise HTTPException(403, "Проверять объявления может только редактор группы.")
+        raise HTTPException(
+            403, "Проверка доступна администраторам подключённых чатов."
+        )
     return row
 
 
@@ -65,6 +97,13 @@ def demo_only():
 @router.get("/config")
 def config():
     return {"demo": demo()}
+
+
+@router.get("/bot/open")
+def open_bot(action: str = "add"):
+    if demo() or action not in {"add", "admin", "start"}:
+        raise HTTPException(404, "Страница не найдена.")
+    return RedirectResponse(bot_link(action))
 
 
 @router.post("/demo/login/{identity}")
@@ -87,10 +126,59 @@ def demo_login(identity: str, request: Request, response: Response):
 def logout(request: Request, response: Response):
     with db() as cur:
         cur.execute(
-            "DELETE FROM sessions WHERE digest=%s",
-            (digest(request.cookies.get("sid", "")),),
+            "DELETE FROM sessions WHERE digest IN (%s,%s)",
+            (
+                digest(request.cookies.get("sid", "")),
+                digest(request.cookies.get("tg_sid", "")),
+            ),
         )
     response.delete_cookie("sid")
+    if "tg_sid" in request.cookies:
+        response.delete_cookie("tg_sid", secure=True, httponly=True, samesite="none")
+        partition_cookie(response)
+    return {"ok": True}
+
+
+class MiniAppLaunch(BaseModel):
+    embedded: bool = False
+    init_data: str = Field(min_length=1, max_length=16384)
+
+
+@router.post("/auth/miniapp/preview")
+def miniapp_preview(launch: MiniAppLaunch):
+    if demo():
+        raise HTTPException(404, "Страница не найдена.")
+    _, name, _, _ = verified_launch(launch.init_data)
+    return {"name": name}
+
+
+@router.post("/auth/miniapp")
+def miniapp_login(launch: MiniAppLaunch, request: Request, response: Response):
+    if demo():
+        raise HTTPException(404, "Страница не найдена.")
+    account, name, launch_digest, issued = verified_launch(launch.init_data)
+    with db() as cur:
+        cur.execute("DELETE FROM miniapp_logins WHERE expires<=now()")
+        cur.execute(
+            """INSERT INTO miniapp_logins(digest,expires) VALUES(%s,to_timestamp(%s))
+                       ON CONFLICT DO NOTHING RETURNING digest""",
+            (launch_digest, issued + LAUNCH_TTL),
+        )
+        if not cur.fetchone():
+            raise HTTPException(
+                409,
+                "Этот вход уже подтверждён. Откройте кабинет заново из чата с ботом.",
+            )
+        user = registered_user(cur, account, name)
+        group = telegram_membership(cur, account)
+        session(
+            cur,
+            request,
+            response,
+            group["group_id"] if group else None,
+            user,
+            embedded=launch.embedded,
+        )
     return {"ok": True}
 
 
@@ -157,13 +245,15 @@ def login_response(invite_digest=None):
             redirect_uri=callback_url(),
             code_challenge=challenge,
             code_challenge_method="S256",
-        )
+        ),
+        quote_via=quote,
     )
     url = ISSUER + "/auth?" + query
     response = JSONResponse({"url": url}) if invite_digest else RedirectResponse(url)
     response.set_cookie(
-        "login_browser",
+        f"login_{state}",
         browser,
+        path="/api/auth/callback",
         max_age=600,
         httponly=True,
         secure=True,
@@ -177,19 +267,33 @@ def callback_url():
 
 
 @router.get("/auth/callback")
-def finish_login(request: Request, state: str = "", code: str = ""):
+def finish_login(request: Request, state: str = "", code: str = "", error: str = ""):
     if demo():
         raise HTTPException(404, "Страница не найдена.")
-    failure = RedirectResponse("/?login=failed", status_code=303)
+
+    def failure(reason):
+        log.warning("Telegram sign-in stopped: %s", reason)
+        return RedirectResponse("/?login=" + reason, status_code=303)
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", state):
+        return failure("restart")
+    cookie_name = f"login_{state}"
+    browser = request.cookies.get(cookie_name) or request.cookies.get("login_browser")
+    if not browser:
+        return failure("browser")
+
     with db() as cur:
         cur.execute(
             """DELETE FROM login_attempts WHERE state=%s AND browser_digest=%s AND expires>now()
             RETURNING verifier,invite_digest""",
-            (state, digest(request.cookies.get("login_browser", ""))),
+            (state, digest(browser)),
         )
         attempt = cur.fetchone()
-    if not attempt or not code:
-        return failure
+    if not attempt:
+        return failure("restart")
+    if error or not code:
+        return failure("cancelled" if error == "access_denied" else "provider")
+
     client = os.environ["TELEGRAM_CLIENT_ID"]
     try:
         result = httpx.post(
@@ -204,8 +308,18 @@ def finish_login(request: Request, state: str = "", code: str = ""):
                 code_verifier=attempt["verifier"],
             ),
         )
+        payload = result.json()
+        if isinstance(payload, dict) and payload.get("error"):
+            provider_error = payload["error"]
+            return failure(
+                {
+                    "invalid_client": "configuration",
+                    "invalid_grant": "restart",
+                    "access_denied": "cancelled",
+                }.get(provider_error, "provider")
+            )
         result.raise_for_status()
-        token = result.json()["id_token"]
+        token = payload["id_token"]
         claims = jwt.decode(
             token,
             keys.get_signing_key_from_jwt(token).key,
@@ -215,23 +329,20 @@ def finish_login(request: Request, state: str = "", code: str = ""):
             options={"require": ["exp", "iat", "sub", "id"]},
         )
         account = int(claims["id"])
-    except (httpx.HTTPError, jwt.PyJWTError, ValueError, TypeError, KeyError):
-        return failure
+    except (httpx.RequestError, jwt.PyJWKClientConnectionError):
+        return failure("network")
+    except httpx.HTTPStatusError:
+        return failure("provider")
+    except (jwt.PyJWTError, ValueError, TypeError, KeyError):
+        return failure("identity")
     with db() as cur:
         if attempt["invite_digest"]:
             group = valid_invitation(cur, attempt["invite_digest"])
             if not group:
                 return RedirectResponse("/#join=", status_code=303)
-            profile_name = str(
-                claims.get("name") or claims.get("preferred_username") or ""
-            ).strip()
-            name = profile_name[:200] or f"Студент {account}"
-            cur.execute(
-                """INSERT INTO users(telegram_id,name) VALUES(%s,%s) ON CONFLICT(telegram_id)
-                   DO UPDATE SET telegram_id=excluded.telegram_id RETURNING id""",
-                (account, name),
-            )
-            user_id = cur.fetchone()["id"]
+        profile_name = str(claims.get("name") or claims.get("preferred_username") or "")
+        user_id = registered_user(cur, account, profile_name)
+        if attempt["invite_digest"]:
             cur.execute(
                 """INSERT INTO memberships(group_id,user_id,role,last_invite_login) VALUES(%s,%s,'student',clock_timestamp())
                    ON CONFLICT(group_id,user_id) DO UPDATE SET last_invite_login=excluded.last_invite_login
@@ -241,9 +352,9 @@ def finish_login(request: Request, state: str = "", code: str = ""):
             row = cur.fetchone()
         else:
             row = telegram_membership(cur, account)
-        if not row:
-            return RedirectResponse("/?login=membership", status_code=303)
         response = RedirectResponse("/", status_code=303)
-        response.delete_cookie("login_browser")
-        session(cur, request, response, row["group_id"], row["user_id"])
+        response.delete_cookie(cookie_name, path="/api/auth/callback")
+        if "login_browser" in request.cookies:
+            response.delete_cookie("login_browser")
+        session(cur, request, response, row["group_id"] if row else None, user_id)
         return response

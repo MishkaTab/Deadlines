@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .auth import demo_only, member, router
 from .bot import handle_update
+from .chats import chat_lock, verify_chat
 from .db import db, demo, lock_group, migrate
 from .deadlines import cutoff
 from .ingest import TaskFields, ingest, publish_review
@@ -105,46 +106,75 @@ def health():
 def dashboard(request: Request):
     with db() as cur:
         me = member(cur, request)
-        group = me["group_id"]
+        user = me["user_id"]
         cur.execute(
-            "SELECT id,name,color FROM subjects WHERE group_id=%s ORDER BY id", (group,)
+            """SELECT DISTINCT s.id,s.name,s.color FROM subjects s JOIN assignments a ON a.subject_id=s.id
+               JOIN messages m ON m.id=a.origin_id JOIN source_access x ON x.source_id=m.source_id
+               WHERE x.user_id=%s ORDER BY s.id""",
+            (user,),
         )
         subjects = cur.fetchall()
         cur.execute(
             """SELECT a.id,a.subject_id,a.title,a.description,a.due_date,a.due_time,a.revision,
-            c.completed_at,m.source_label AS source,m.link,m.message_id,m.sent_at,
+            g.timezone,m.source_id,c.completed_at,m.source_label AS source,m.link,m.message_id,m.sent_at,
             COALESCE(approved.body, (SELECT d.body FROM deliveries d WHERE d.source_id=m.source_id AND d.message_id=m.message_id
              ORDER BY d.revised_at,d.update_id LIMIT 1)) AS original_text
             FROM assignments a JOIN telegram_message_sources m ON m.id=a.origin_id
+            JOIN source_access x ON x.source_id=m.source_id JOIN study_groups g ON g.id=a.group_id
             LEFT JOIN deliveries approved ON approved.update_id=a.origin_update_id
             LEFT JOIN completions c ON c.assignment_id=a.id AND c.user_id=%s
-            WHERE a.group_id=%s ORDER BY a.due_date,a.due_time NULLS LAST,a.id""",
-            (me["user_id"], group),
+            WHERE x.user_id=%s ORDER BY a.due_date,a.due_time NULLS LAST,a.id""",
+            (user, user),
         )
         assignments = cur.fetchall()
         cur.execute(
             """SELECT ch.assignment_id,ch.old_date,ch.old_time,ch.new_date,ch.new_time,ch.changed_at,
             m.link,m.source_label AS source FROM deadline_changes ch JOIN telegram_message_sources m ON m.id=ch.message_id
-            WHERE ch.group_id=%s ORDER BY ch.id DESC""",
-            (group,),
+            JOIN source_access x ON x.source_id=m.source_id WHERE x.user_id=%s ORDER BY ch.id DESC""",
+            (user,),
         )
         changes = {}
         for change in cur.fetchall():
             changes.setdefault(change.pop("assignment_id"), []).append(change)
         for task in assignments:
-            task["cutoff"] = cutoff(task["due_date"], task["due_time"], me["timezone"])
+            task["cutoff"] = cutoff(
+                task["due_date"], task["due_time"], task["timezone"]
+            )
             task["changes"] = changes.get(task["id"], [])
         cur.execute(
-            "SELECT id,label,enabled,last_seen FROM sources WHERE group_id=%s ORDER BY id",
-            (group,),
+            """SELECT s.id,s.label,s.enabled AND s.bot_admin IS DISTINCT FROM false AS enabled,
+               s.last_seen,x.can_review,s.chat_id FROM sources s JOIN source_access x ON x.source_id=s.id
+               WHERE x.user_id=%s ORDER BY s.label,s.id""",
+            (user,),
+        )
+        sources = cur.fetchall()
+        cur.execute(
+            """SELECT chat_id,coalesce(selected_title,'Чат ' || chat_id) AS label,role
+                       FROM chat_subscriptions WHERE user_id=%s ORDER BY chat_id""",
+            (user,),
         )
         return dict(
+            subscriptions=cur.fetchall(),
             me=me,
             subjects=subjects,
-            tasks=assignments,
-            sources=cur.fetchall(),
+            tasks=sorted(assignments, key=lambda t: t["cutoff"]),
+            sources=sources,
             now=datetime.now(timezone.utc),
         )
+
+
+@app.delete("/api/subscriptions/{chat}")
+def unsubscribe(chat: int, request: Request):
+    with db() as cur:
+        me = member(cur, request, refresh=False)
+        if not -(2**52) < chat < 0:
+            raise HTTPException(404, "Чат не найден.")
+        chat_lock(cur, chat)
+        cur.execute(
+            "DELETE FROM chat_subscriptions WHERE user_id=%s AND chat_id=%s",
+            (me["user_id"], chat),
+        )
+    return {"ok": True}
 
 
 class Completion(BaseModel):
@@ -155,14 +185,15 @@ class Completion(BaseModel):
 def complete(assignment: int, body: Completion, request: Request):
     with db() as cur:
         me = member(cur, request)
-        group = me["group_id"]
         cur.execute(
-            "SELECT id FROM assignments WHERE id=%s AND group_id=%s",
-            (assignment, group),
+            """SELECT a.group_id FROM assignments a JOIN messages m ON m.id=a.origin_id
+               JOIN source_access x ON x.source_id=m.source_id WHERE a.id=%s AND x.user_id=%s""",
+            (assignment, me["user_id"]),
         )
-        if not cur.fetchone():
+        row = cur.fetchone()
+        if not row:
             raise HTTPException(404, "Задание не найдено.")
-        params = (group, assignment, me["user_id"])
+        params = (row["group_id"], assignment, me["user_id"])
         if body.done:
             cur.execute(
                 """INSERT INTO completions(group_id,assignment_id,user_id) VALUES(%s,%s,%s)
@@ -182,12 +213,13 @@ def queue(request: Request):
     with db() as cur:
         me = member(cur, request, True)
         cur.execute(
-            """SELECT d.id,d.fields,d.reason,m.body,m.sent_at,m.link,m.message_id,m.source_label AS label,m.thread_id,m.topic_name,
+            """SELECT d.id,d.fields,d.reason,m.source_id,m.body,m.sent_at,m.link,m.message_id,m.source_label AS label,m.thread_id,m.topic_name,
             EXISTS(SELECT 1 FROM message_tasks mt WHERE mt.message_id=m.id) AS has_existing
             FROM review_drafts d
             JOIN telegram_message_sources m ON m.id=d.message_id
-            WHERE d.group_id=%s AND d.status='pending' ORDER BY d.id""",
-            (me["group_id"],),
+            JOIN source_access x ON x.source_id=m.source_id
+            WHERE x.user_id=%s AND x.can_review AND d.status='pending' ORDER BY d.id""",
+            (me["user_id"],),
         )
         return cur.fetchall()
 
@@ -199,11 +231,30 @@ class Approval(BaseModel):
 
 def pending(cur, request, draft):
     me = member(cur, request, True)
-    group = me["group_id"]
+    cur.execute(
+        """SELECT d.group_id,s.chat_id,s.managed,u.telegram_id FROM review_drafts d
+           JOIN messages m ON m.id=d.message_id JOIN sources s ON s.id=m.source_id
+           JOIN source_access x ON x.source_id=s.id JOIN users u ON u.id=x.user_id
+           WHERE d.id=%s AND x.user_id=%s AND x.can_review""",
+        (draft, me["user_id"]),
+    )
+    entry = cur.fetchone()
+    if not entry:
+        raise HTTPException(404, "Черновик не найден.")
+    if entry["managed"]:
+        role, _ = verify_chat(
+            cur, me["user_id"], entry["telegram_id"], entry["chat_id"], admin_only=True
+        )
+        if role != "reviewer":
+            raise HTTPException(
+                403, "Telegram не подтвердил права администратора этого чата."
+            )
+    group = entry["group_id"]
     lock_group(cur, group)
     cur.execute(
-        "SELECT message_id,status FROM review_drafts WHERE id=%s AND group_id=%s",
-        (draft, group),
+        """SELECT d.message_id,d.status FROM review_drafts d JOIN messages m ON m.id=d.message_id
+           JOIN source_access x ON x.source_id=m.source_id WHERE d.id=%s AND x.user_id=%s AND x.can_review""",
+        (draft, me["user_id"]),
     )
     row = cur.fetchone()
     if not row:

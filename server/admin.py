@@ -104,6 +104,8 @@ def main():
                         "channel_post",
                         "edited_message",
                         "edited_channel_post",
+                        "my_chat_member",
+                        "chat_member",
                     ],
                 },
             ),

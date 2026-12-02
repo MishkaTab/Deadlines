@@ -98,7 +98,7 @@ def test_group_isolation_and_webhook(sandbox, monkeypatch, approve_message):
     url = "/api/telegram/webhook"
     assert a.post(url, json=msg).status_code == 403
     msg["message"]["chat"]["id"] = -999
-    assert a.post(url, json=msg, headers=headers).status_code == 403
+    assert a.post(url, json=msg, headers=headers).json() == {"status": "ignored"}
     msg["message"]["chat"]["id"] = -9001
     assert a.post(url, json=msg, headers=headers).json()["status"] == "review"
     assert a.get("/api/dashboard").json()["tasks"] == []
@@ -200,10 +200,14 @@ def test_oidc_callback(sandbox, monkeypatch, scenario):
             and "Secure" in res.headers["set-cookie"]
         )
         assert c.get("/api/dashboard").json()["me"]["group_name"] == "Группа А"
-        assert c.get(callback).headers["location"] == "/?login=failed"
+        assert c.get(callback).headers["location"] == "/?login=browser"
+    elif scenario == "unlisted":
+        assert res.headers["location"] == "/"
+        dashboard = c.get("/api/dashboard").json()
+        assert dashboard["tasks"] == [] and dashboard["sources"] == []
     else:
         assert res.headers["location"] == (
-            "/?login=membership" if scenario == "unlisted" else "/?login=failed"
+            "/?login=browser" if scenario == "wrong_browser" else "/?login=identity"
         )
         assert c.get("/api/dashboard").status_code == 401
 
@@ -276,7 +280,7 @@ def test_enrollment_and_group_deadlines(sandbox, monkeypatch, capsys, approve_me
     assert c.get("/api/dashboard").status_code == 401
     mock_telegram(monkeypatch, 7010)
     assert c.get(callback).headers["location"] == "/"
-    assert c.get(callback).headers["location"] == "/?login=failed"
+    assert c.get(callback).headers["location"] == "/?login=browser"
     dashboard = c.get("/api/dashboard").json()
     me = dashboard["me"]
     assert (me["name"], me["role"], me["group_name"]) == (
@@ -308,14 +312,14 @@ def test_enrollment_and_group_deadlines(sandbox, monkeypatch, capsys, approve_me
         repeated["me"]["user_id"] == me["user_id"]
         and repeated["tasks"][0]["completed_at"]
     )
-    for account, role in [(7001, "student"), (7002, "reviewer")]:
+    for account in (7001, 7002):
         existing = client()
         mock_telegram(monkeypatch, account)
         assert (
             existing.get(start_invitation(existing, token)).headers["location"] == "/"
         )
         result = existing.get("/api/dashboard").json()
-        assert result["me"]["role"] == role and result["me"]["name"] == "Редактор"
+        assert result["me"]["role"] == "reviewer" and result["me"]["name"] == "Редактор"
         assert result["tasks"][0]["completed_at"] is None
     monkeypatch.setattr(sys, "argv", ["admin", "revoke-invite", "Вторая группа"])
     admin.main()
@@ -363,7 +367,7 @@ def test_invite_rechecked_at_callback(sandbox, monkeypatch, capsys, invalidation
                 c.post("/api/invites/" + endpoint, json={"token": token}).status_code
                 == 410
             )
-    expected = "/?login=failed" if invalidation == "bad_identity" else "/#join="
+    expected = "/?login=identity" if invalidation == "bad_identity" else "/#join="
     assert c.get(callback).headers["location"] == expected
     assert c.get("/api/dashboard").status_code == 401
     with db() as cur:
@@ -379,3 +383,60 @@ def test_no_invite_enrollment_in_demo(sandbox):
             .status_code
             == 404
         )
+
+
+def test_independent_oidc_tabs(sandbox, monkeypatch):
+    connected(monkeypatch)
+    c = client()
+    starts = [c.get("/api/auth/telegram").headers["location"] for _ in range(2)]
+    mock_telegram(monkeypatch, 7911)
+    for url in starts:
+        state = parse_qs(urlparse(url).query)["state"][0]
+        result = c.get("/api/auth/callback", params={"code": "test", "state": state})
+        assert result.headers["location"] == "/"
+    assert c.get("/api/dashboard").json()["me"]["name"] == "Анна Соколова"
+
+
+def test_miniapp_login_and_freshness(sandbox, monkeypatch):
+    import base64
+    import json
+    import time
+    from urllib.parse import urlencode
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from server import miniapp
+
+    connected(monkeypatch)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "34567:local-test")
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(miniapp, "TELEGRAM_KEY", key.public_key())
+
+    def launch(issued, bot="34567"):
+        fields = {
+            "user": json.dumps(
+                {"id": 7337, "first_name": "Анна", "last_name": "Петрова"},
+                ensure_ascii=False,
+            ),
+            "auth_date": str(issued),
+            "query_id": "local-test",
+        }
+        check = "\n".join(
+            [f"{bot}:WebAppData", *(f"{k}={fields[k]}" for k in sorted(fields))]
+        )
+        sig = base64.urlsafe_b64encode(key.sign(check.encode())).decode().rstrip("=")
+        return {"init_data": urlencode({**fields, "signature": sig, "hash": "unused"})}
+
+    now = int(time.time())
+    c = client()
+    for invalid in (launch(now - 610), launch(now + 120), launch(now, "98765")):
+        assert c.post("/api/auth/miniapp", json=invalid).status_code == 401
+    raw = launch(now)
+    preview = c.post("/api/auth/miniapp/preview", json=raw)
+    assert preview.json() == {"name": "Анна Петрова"}
+    assert c.get("/api/dashboard").status_code == 401
+    result = c.post("/api/auth/miniapp", json={**raw, "embedded": True})
+    assert result.status_code == 200 and "Partitioned" in result.headers["set-cookie"]
+    dashboard = c.get("/api/dashboard").json()
+    assert dashboard["me"]["name"] == "Анна Петрова" and dashboard["sources"] == []
+    assert c.post("/api/logout").is_success
+    assert c.get("/api/dashboard").status_code == 401
+    assert client().post("/api/auth/miniapp", json=raw).status_code == 409

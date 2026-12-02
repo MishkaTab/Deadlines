@@ -189,3 +189,55 @@ it('uses Moscow midnight, Monday–Sunday weeks and Russian plural forms', () =>
     'задания',
   ]);
 });
+
+it('shows a pending personal chat and lets the subscriber cancel it', async () => {
+  data.tasks = [];
+  data.subscriptions = [{ chat_id: -247, label: 'Семинар', role: 'pending' }];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path: string, options: RequestInit) => {
+      if (path.endsWith('/config')) return response({ demo: false });
+      if (path.endsWith('/dashboard')) return response(data);
+      if (path.endsWith('/subscriptions/-247') && options.method === 'DELETE') {
+        data.subscriptions = [];
+        return response({ ok: true });
+      }
+      throw new Error('Unexpected request ' + path);
+    }),
+  );
+  await start();
+  expect(screen.getByRole('link', { name: 'Подключить чат в Telegram' }).getAttribute('href')).toBe(
+    '/api/bot/open?action=add',
+  );
+  fireEvent.click(btn('Задания из Telegram'));
+  const modal = within(await screen.findByRole('dialog'));
+  expect(modal.getByText('Семинар')).toBeTruthy();
+  fireEvent.click(modal.getByRole('button', { name: 'Отменить подключение' }));
+  await modal.findByText('Подписка удалена.');
+  expect(modal.queryByText('Семинар')).toBeNull();
+});
+
+it('opens the personal account after confirming the identity supplied by Telegram', async () => {
+  history.replaceState(null, '', '/?from=bot#tgWebAppData=signed-test');
+  const calls: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path: string, init: RequestInit) => {
+      calls.push(path);
+      if (path.endsWith('/config')) return response({ demo: false });
+      if (path.includes('/auth/miniapp')) {
+        expect(JSON.parse(init.body as string).init_data).toBe('signed-test');
+        return response(path.endsWith('/preview') ? { name: 'Анна Лебедева' } : { ok: true });
+      }
+      if (path.endsWith('/dashboard')) return response(data);
+      throw new Error('Unexpected request ' + path);
+    }),
+  );
+  render(<App />);
+  const confirm = await screen.findByRole('button', { name: 'Продолжить как Анна Лебедева' });
+  expect(location.hash).toBe('');
+  expect(calls).not.toContain('/api/auth/miniapp');
+  fireEvent.click(confirm);
+  await screen.findByRole('heading', { name: 'Мои дедлайны' });
+  expect(calls).toContain('/api/auth/miniapp');
+});

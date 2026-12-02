@@ -29,6 +29,18 @@ const people = [
 type Popup = 'sources' | 'profile' | number | null;
 type Notice = { text: string; label?: string; act?: () => void };
 const navIcons = { open: 'calendar', done: 'done', review: 'shield' } as const;
+const signInErrors: Record<string, string> = {
+  browser:
+    'Вход начался в другом браузере. Нажмите «Войти через Telegram» здесь или откройте кабинет в личном чате с ботом.',
+  restart: 'Запрос на вход истёк или уже использован. Нажмите «Войти через Telegram» ещё раз.',
+  cancelled: 'Вход отменён в Telegram.',
+  configuration:
+    'Telegram отклонил настройки входа для сайта. Вы можете открыть кабинет через бота.',
+  provider: 'Telegram не завершил авторизацию. Попробуйте снова или откройте кабинет через бота.',
+  network: 'Сайт не дождался ответа Telegram. Попробуйте снова или откройте кабинет через бота.',
+  identity:
+    'Не удалось проверить подтверждение Telegram. Откройте кабинет через бота или начните новый вход.',
+};
 export default function App() {
   const [data, setData] = useState<Dashboard | null>(null),
     [demo, setDemo] = useState(false),
@@ -47,6 +59,7 @@ export default function App() {
     [reviewKey, setReviewKey] = useState(0);
   const [sourceMsg, setSourceMsg] = useState(''),
     [replaying, setReplaying] = useState(false);
+  const [launch, setLaunch] = useState<{ raw: string; name: string } | null>(null);
   const generation = useRef(0),
     busy = useRef(false),
     offset = useRef(0);
@@ -56,7 +69,33 @@ export default function App() {
     if (g !== generation.current || busy.current) return;
     offset.current = Date.parse(d.now) - Date.now();
     setNow(Date.parse(d.now));
-    setData(d);
+    // Treat the same subject from different chats as one dashboard filter.
+    const byName = new Map<string, number>();
+    const ids = new Map<number, number>();
+    for (const subject of d.subjects) {
+      const id = byName.get(subject.name) ?? subject.id;
+      byName.set(subject.name, id);
+      ids.set(subject.id, id);
+    }
+    setData({
+      ...d,
+      subjects: d.subjects.filter((s) => ids.get(s.id) === s.id),
+      tasks: d.tasks.map((t) => ({
+        ...t,
+        subject_id: ids.get(t.subject_id) ?? t.subject_id,
+      })),
+    });
+    if (
+      d.me.role === 'reviewer' &&
+      (location.hash === '#review' || sessionStorage.getItem('open-review'))
+    ) {
+      sessionStorage.removeItem('open-review');
+      history.replaceState(null, '', location.pathname + location.search);
+      setView('review');
+    } else if (d.me.role !== 'reviewer') {
+      sessionStorage.removeItem('open-review');
+      setView((v) => (v === 'review' ? 'open' : v));
+    }
     setMonth((m) => m || dayInZone(d.now, d.me.timezone));
   }, []);
   async function login(key: string) {
@@ -77,6 +116,19 @@ export default function App() {
     try {
       const cfg = await api<{ demo: boolean }>('/config');
       setDemo(cfg.demo);
+      const query = new URLSearchParams(location.search);
+      if (!cfg.demo && query.get('from') === 'bot') {
+        const raw = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');
+        if (query.get('view') === 'review') sessionStorage.setItem('open-review', '1');
+        history.replaceState(null, '', location.pathname);
+        if (raw) {
+          const { name } = await api<{ name: string }>('/auth/miniapp/preview', 'POST', {
+            init_data: raw,
+          });
+          setLaunch({ raw, name });
+          return;
+        }
+      }
       try {
         await load();
       } catch (e) {
@@ -86,9 +138,7 @@ export default function App() {
       const result = new URLSearchParams(location.search).get('login');
       if (result)
         setLoginError(
-          result === 'membership'
-            ? 'Вы пока не в учебной группе. Попросите у администратора ссылку-приглашение.'
-            : 'Не удалось подтвердить вход. Попробуйте ещё раз.',
+          signInErrors[result] ?? 'Начните новый вход или откройте кабинет через бота.',
         );
     } catch (e) {
       setLoginError(errorText(e));
@@ -141,6 +191,35 @@ export default function App() {
     setPop(null);
     setMobileRail(false);
   }
+  async function confirmLaunch() {
+    if (!launch || pending) return;
+    setPending(true);
+    try {
+      await api('/auth/miniapp', 'POST', {
+        init_data: launch.raw,
+        embedded: window.self !== window.top,
+      });
+      setLaunch(null);
+      await load();
+      setLoginError('');
+    } catch (e) {
+      setLoginError(errorText(e));
+    } finally {
+      setPending(false);
+    }
+  }
+  async function disconnect(chat: number) {
+    setPending(true);
+    try {
+      await api('/subscriptions/' + chat, 'DELETE');
+      await load();
+      setSourceMsg('Подписка удалена.');
+    } catch (e) {
+      setSourceMsg(errorText(e));
+    } finally {
+      setPending(false);
+    }
+  }
   async function logout() {
     try {
       await api('/logout', 'POST');
@@ -156,7 +235,11 @@ export default function App() {
   }
   function patch(id: number, completed_at: string | null) {
     setData(
-      (d) => d && { ...d, tasks: d.tasks.map((t) => (t.id === id ? { ...t, completed_at } : t)) },
+      (d) =>
+        d && {
+          ...d,
+          tasks: d.tasks.map((t) => (t.id === id ? { ...t, completed_at } : t)),
+        },
     );
   }
   async function complete(task: Task, done: boolean) {
@@ -224,11 +307,13 @@ export default function App() {
             <p>Загрузка дедлайнов…</p>
           ) : (
             <>
-              <h1>{demo ? 'Войти в демо' : 'Войти в группу'}</h1>
+              <h1>{demo ? 'Войти в демо' : 'Личный кабинет'}</h1>
               <p className="muted">
                 {demo
                   ? 'Выберите учебный профиль.'
-                  : 'Если вы уже в группе, войдите через Telegram. Для регистрации откройте приглашение от администратора группы.'}
+                  : launch
+                    ? 'Подтвердите, с каким аккаунтом Telegram открыть кабинет.'
+                    : 'Войдите через Telegram и выберите в боте чаты, из которых хотите получать дедлайны.'}
               </p>
               {loginError && (
                 <p role="alert" className="error">
@@ -242,15 +327,25 @@ export default function App() {
                     <span>{role}</span>
                   </button>
                 ))
-              ) : (
-                <a className="primary" href="/api/auth/telegram">
-                  Войти через Telegram
-                </a>
-              )}
-              {loginError && (
-                <button className="quiet" onClick={() => location.reload()}>
-                  Обновить страницу
+              ) : launch ? (
+                <button className="primary" onClick={() => void confirmLaunch()} disabled={pending}>
+                  Продолжить как {launch.name}
                 </button>
+              ) : (
+                <>
+                  <a
+                    className="primary"
+                    href="/api/auth/telegram"
+                    onClick={() => {
+                      if (location.hash === '#review') sessionStorage.setItem('open-review', '1');
+                    }}
+                  >
+                    Войти через Telegram
+                  </a>
+                  <a className="quiet" href="/api/bot/open?action=start">
+                    Открыть бота
+                  </a>
+                </>
               )}
             </>
           )}
@@ -344,7 +439,7 @@ export default function App() {
             <span className="avatar">{me.name[0]}</span>
             <span>
               <b>{me.name}</b>
-              <small>{me.group_name}</small>
+              <small>{demo ? me.group_name : 'Личный кабинет'}</small>
             </span>
           </button>
           <button
@@ -366,7 +461,7 @@ export default function App() {
                 ? 'Все учебные задачи в одном месте'
                 : view === 'done'
                   ? 'За последние 7 дней вы закрыли ' + recent + ' ' + pluralTasks(recent)
-                  : 'Объявления группы перед публикацией'}
+                  : 'Объявления из ваших чатов перед публикацией'}
             </p>
           </div>
           {view !== 'review' && (
@@ -475,8 +570,11 @@ export default function App() {
                                 ? 'Попробуйте изменить фильтры.'
                                 : tasks.length
                                   ? 'Можно немного отдохнуть.'
-                                  : 'Здесь появятся опубликованные задания группы.'}
+                                  : 'Здесь появятся проверенные дедлайны из ваших чатов.'}
                           </small>
+                          {!demo && !data.sources.length && (
+                            <a href="/api/bot/open?action=add">Подключить чат в Telegram</a>
+                          )}
                         </div>
                       </div>
                     )}
@@ -561,7 +659,11 @@ export default function App() {
       {detail && (
         <Modal title={detail.title} close={() => setPop(null)}>
           <div className="detail-sub">
-            <i style={{ background: subjects.find((s) => s.id === detail.subject_id)?.color }} />
+            <i
+              style={{
+                background: subjects.find((s) => s.id === detail.subject_id)?.color,
+              }}
+            />
             {subj(detail)}
           </div>
           <p className="description">{detail.description}</p>
@@ -572,7 +674,7 @@ export default function App() {
               {detail.due_time ? detail.due_time.slice(0, 5) : 'время не указано'}
             </dd>
             <dt>Часовой пояс</dt>
-            <dd>{me.timezone}</dd>
+            <dd>{detail.timezone ?? me.timezone}</dd>
             <dt>Источник</dt>
             <dd>
               {detail.link ? (
@@ -631,7 +733,33 @@ export default function App() {
       )}
       {pop === 'sources' && (
         <Modal title="Задания из Telegram" close={() => setPop(null)}>
-          {!data.sources.length && <p>У группы пока нет источников.</p>}
+          {!demo && (
+            <p>
+              <a className="primary" href="/api/bot/open?action=add">
+                Подключить чат в Telegram
+              </a>
+            </p>
+          )}
+          {!demo && sourceMsg && <p role="status">{sourceMsg}</p>}
+          {!data.sources.length && <p>Подключённых чатов пока нет.</p>}
+          {data.subscriptions
+            ?.filter((s) => s.role === 'pending')
+            .map((s) => (
+              <div className="source-card" key={s.chat_id}>
+                <Icon name="send" />
+                <div>
+                  <strong>{s.label}</strong>
+                  <small>Ожидает прав администратора для бота</small>
+                  <button
+                    className="quiet"
+                    disabled={pending}
+                    onClick={() => void disconnect(s.chat_id)}
+                  >
+                    Отменить подключение
+                  </button>
+                </div>
+              </div>
+            ))}
           {data.sources.map((s) => (
             <div className="source-card" key={s.id}>
               <Icon name="send" />
@@ -646,6 +774,24 @@ export default function App() {
                         ? 'Обновления поступают'
                         : 'Ожидаем первое объявление'}
                 </small>
+                {!demo && s.enabled && (
+                  <small>
+                    {s.can_review
+                      ? 'Можете проверять объявления'
+                      : 'Получаете опубликованные дедлайны'}
+                  </small>
+                )}
+                {data.subscriptions?.some(
+                  (sub) => sub.chat_id === s.chat_id && sub.role !== 'pending',
+                ) && (
+                  <button
+                    className="quiet"
+                    disabled={pending}
+                    onClick={() => void disconnect(s.chat_id!)}
+                  >
+                    Отписаться
+                  </button>
+                )}
                 {s.last_seen && (
                   <small>Последнее обновление · {stamp(s.last_seen, me.timezone)}</small>
                 )}
@@ -687,7 +833,8 @@ export default function App() {
       {pop === 'profile' && (
         <Modal title={me.name} close={() => setPop(null)}>
           <p className="muted">
-            {me.group_name} · {me.role === 'reviewer' ? 'Редактор группы' : 'Участник группы'}
+            {demo ? me.group_name : 'Личный кабинет'} ·{' '}
+            {me.role === 'reviewer' ? 'Проверка объявлений' : 'Мои дедлайны'}
           </p>
           {demo && (
             <>

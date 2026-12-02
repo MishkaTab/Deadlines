@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from psycopg2.extras import Json
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from .chats import chat_lock
 from .db import demo, lock_group
 
 
@@ -193,8 +194,10 @@ def publish_review(cur, group, draft, message, fields):
         else:
             assignment = task.target
             cur.execute(
-                "SELECT * FROM assignments WHERE group_id=%s AND id=%s",
-                (group, assignment),
+                """SELECT a.* FROM assignments a JOIN messages origin ON origin.id=a.origin_id
+                   JOIN messages draft ON draft.source_id=origin.source_id
+                   WHERE a.group_id=%s AND a.id=%s AND draft.id=%s""",
+                (group, assignment, message),
             )
             old = cur.fetchone()
             if not old:
@@ -247,13 +250,15 @@ def ingest(cur, update, required_group=None):
             raise ValueError()
     except (ValueError, KeyError, TypeError, OverflowError, OSError):
         raise HTTPException(422, "Некорректное обновление Telegram.") from None
+    if required_group is None and chat_id < 0:
+        chat_lock(cur, chat_id)
     cur.execute(
         """SELECT s.*,g.timezone FROM sources s JOIN study_groups g ON g.id=s.group_id
-        WHERE s.chat_id=%s AND s.enabled AND g.is_demo=%s""",
+        WHERE s.chat_id=%s AND s.enabled AND s.bot_admin IS DISTINCT FROM false AND g.is_demo=%s""",
         (chat_id, demo()),
     )
     source = cur.fetchone()
-    if not source and chat.get("type") == "private" and required_group is None:
+    if not source and required_group is None:
         # Only explicitly configured chats can supply announcement text.
         return {"status": "ignored"}
     if not source or (

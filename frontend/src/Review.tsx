@@ -98,7 +98,10 @@ function Editor({
         'POST',
         dismiss
           ? undefined
-          : { tasks, topic_name: draft.topic_name ? undefined : topicName.trim() || undefined },
+          : {
+              tasks,
+              topic_name: draft.topic_name ? undefined : topicName.trim() || undefined,
+            },
       );
       finished(dismiss ? 'Объявление отклонено.' : 'Задания опубликованы.');
     } catch (e) {
@@ -177,11 +180,13 @@ function Editor({
                     </option>
                   )}
                   <option value="new">Новое задание</option>
-                  {data.tasks.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.title}
-                    </option>
-                  ))}
+                  {data.tasks
+                    .filter((t) => t.source_id === draft.source_id)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.title}
+                      </option>
+                    ))}
                 </select>
               </label>
               <label>

@@ -1,6 +1,6 @@
 # deadlines
 
-A Russian-language assignment dashboard for a university study group. Students share published deadlines and keep personal completion records. Reviewers turn Telegram announcements into assignments and resolve deadline changes.
+A Russian-language assignment dashboard for students following multiple Telegram chats. Each student sees approved deadlines from their sources and keeps personal completion records. Reviewers turn Telegram announcements into assignments and resolve deadline changes.
 
 ## Start the local demo
 
@@ -68,40 +68,18 @@ Use a separate deployment/database for real students. The included HTTPS configu
 
    The expected health response is `{"ok":true}`. The public configuration routes the tunnel to FastAPI on the internal container network and uses a separate database volume. The tunnel container receives only its ngrok credential. For deployments that already have an HTTPS reverse proxy, use the base Compose file with connected settings and proxy to its loopback port instead.
 
-   Open the bot's private chat and send `/start`. The **Открыть кабинет** button should lead to your public HTTPS origin. The first reviewer can send `/id` to see the numeric Telegram user ID needed for their role. You can rerun the registration command after changing the public URL or webhook secret.
+3. Open the bot in a private chat and send `/start`. Anyone can register. The **Открыть кабинет** button launches the HTTPS dashboard inside Telegram. Confirm the displayed account name. The website also supports Telegram OpenID Connect when opened in a regular browser. A new account starts with an empty feed.
+4. Send `/addchat` and use the Telegram chat picker to select a group or channel. Repeat for each source. The bot checks its own administrator status and the sender’s membership with Telegram. If the bot still needs administrator rights, it returns a setup link for the chat administrator and a retry button. The website lists pending connections and lets users unsubscribe. An administrator promotion activates intake for a requested chat. Confirmed participants see published deadlines together in their personal dashboard.
+5. To get the chat’s administrator link, send `/admin` and select the group or channel. The bot checks that the sender owns or administers that chat. It returns a link of the form `https://t.me/<bot>?start=admin_<signed-chat-id>` and a button opening the website's review queue. Opening a forwarded link repeats the rights check for the recipient. The site also verifies current Telegram rights before publishing or dismissing a draft for a self-service chat.
+6. Post a new announcement in the connected chat and approve it on the website. Each new message or edit goes to review with its source chat and topic. The bot receives new deliveries after setup. Telegram does not offer historical chat import through the Bot API. [Telegram bot visibility FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
 
-3. Add the bot to the source group. For ordinary group announcements, make the bot an administrator or disable group privacy in BotFather and re-add it as needed. For channels, add it to the channel with access to posts. A privacy-enabled regular group bot receives a limited set of commands, replies and service updates. Plan around new deliveries after setup. Bots do not provide a historical chat import. [Telegram bot visibility FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
-4. Create the study group, assign its first reviewer and connect the source. Set `REVIEWER_TELEGRAM_ID` to the numeric **user ID** returned by `/id` and `SOURCE_CHAT_ID` to the numeric **chat ID** for the announcement group or channel. Use a different group name from the demo when sharing a development database.
+Webhook registration subscribes to messages, channel posts, edits, and the `my_chat_member` and `chat_member` status updates. The server verifies Telegram's secret header. Membership events invalidate cached access. Expired subscriptions are checked again on the next dashboard or bot lookup, including after server downtime. Removing the bot's administrator role pauses intake. A user who leaves a source loses access to it. The source panel shows the last accepted delivery. Demo sign-in and fixture routes are available only in demo mode. [Telegram chat membership](https://core.telegram.org/bots/api#getchatmember)
 
-```sh
-docker compose exec app python -m server.admin group 'ИВТ-2-26' --timezone Europe/Moscow
-docker compose exec app python -m server.admin member 'ИВТ-2-26' "$REVIEWER_TELEGRAM_ID" 'Мария Иванова' reviewer
-docker compose exec app python -m server.admin source 'ИВТ-2-26' "$SOURCE_CHAT_ID" 'Объявления группы'
-```
+### Legacy cohort invitations
 
-5. Issue an invitation on the server and share the printed link in the intended group's chat.
+Previously configured groups, enrollments and invitation links remain available. The owner CLI supports `group`, `source`, `member`, `invite` and `revoke-invite` for those cohorts. On the first self-service connection to an existing source, its previous members receive pending subscriptions and must pass the Telegram membership check for that source. Other sources in the cohort keep their original access model.
 
-   ```sh
-   docker compose exec app python -m server.admin invite 'ИВТ-2-26' --days 7
-   ```
-
-   Students open the link, check the group name and select **Вступить через Telegram**. The server verifies their Telegram identity, creates their profile on first use and grants the student role in this group. They immediately see its published assignments. Returning students can use **Войти через Telegram** on the home page. An account in several groups opens the most recently joined by invitation on ordinary sign-in and in the bot. Accounts with only manually provisioned memberships default to the earliest created group.
-
-6. Post an announcement in the configured chat, approve the draft, then edit its deadline and approve the new draft. The webhook registration subscribes to `message`, `channel_post`, `edited_message`, and `edited_channel_post`. Telegram sends updates to `/api/telegram/webhook`. The server checks the secret header on every delivery and the configured source chat ID before importing announcements. Keep stable HTTPS ingress. A webhook and long polling cannot consume the same bot stream at the same time. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook)
-
-The source panel reports the last accepted delivery or that it is waiting for its first announcement. It describes observed delivery, without probing Telegram on every dashboard visit. Demo login and fixture routes return 404 in connected mode. Production startup rejects demo mode.
-
-### Managing invitations
-
-The owner CLI issues one current multi-use invitation per group. The default lifetime is seven days, with a configurable range of 1–365 days. Anyone with the link and a verified Telegram account can enroll, including someone who receives a forwarded link. Sharing the invitation in a private chat limits its initial audience. Telegram chat membership is not checked. To admit specific students individually, the owner can use the existing `member` command instead.
-
-Running `invite` again replaces the group's link. To stop new enrollments immediately, run:
-
-```sh
-docker compose exec app python -m server.admin revoke-invite 'ИВТ-2-26'
-```
-
-Expiration, rotation and revocation also apply to students still completing Telegram sign-in. Existing members retain access. Redeeming a link preserves an existing member's role and completion history. Only the owner CLI can grant the reviewer role.
+Legacy student invitations last seven days by default. The owner can set a lifetime of 1–365 days, replace the invitation by issuing a new one, or stop future enrollments with `python -m server.admin revoke-invite 'ИВТ-2-26'`. The new bot flow uses Telegram-verified subscriptions and requires no cohort invitation.
 
 The link contains a random token in its URL fragment. The site submits it to the backend to load the group name and begin sign-in. The database stores its hash. A one-time, browser-bound OIDC state and PKCE protect the callback. The server validates the ID token's signature, issuer, audience and expiry, then rechecks the invitation before granting membership. Sessions expire after 14 days and use opaque tokens in HttpOnly, Secure, SameSite=Lax cookies. The database stores a hash of each session token and checks live membership and role on access.
 
@@ -109,14 +87,16 @@ The link contains a random token in its URL fragment. The site submits it to the
 
 | Private command | Response |
 | --- | --- |
-| `/start` | A welcome message and a button that opens the dashboard |
-| `/id` | The sender's own numeric Telegram ID to share with the group administrator |
-| `/deadlines` | Up to five upcoming, incomplete assignments from the sender's enrolled group, in deadline order |
-| `/help` | A short Russian command guide |
+| `/start` | Register a personal account and open the dashboard |
+| `/addchat` | Choose a Telegram group or channel to follow |
+| `/admin` | Verify administrator rights and get the chat's reusable setup link |
+| `/id` | Show the sender's own numeric Telegram ID |
+| `/deadlines` | Up to five upcoming incomplete assignments across the sender's sources |
+| `/help` | Show the command guide |
 
-Telegram delivers commands to the same FastAPI webhook that receives announcements. A personal deadline lookup checks the Telegram sender against the private chat ID and reads current membership and completions from PostgreSQL. Date-only tasks show the date; timed tasks show local group time. Completing a task on the website removes it from the next bot lookup. A student waiting for enrollment is directed to request a group invitation.
+The webhook checks the private sender against the private chat ID. Website sign-in and bot commands use the same Telegram account. Completion on the website removes an assignment from the bot's next lookup. When the selected sources span time zones, the bot labels timed deadlines with the source time zone.
 
-The webhook returns a Bot API `sendMessage` response to Telegram. It records the command update ID for retry deduplication. The button opens the regular website sign-in flow. Telegram handles the message delivery itself and does not return a delivery receipt for this response method. To check the live setup, send `/deadlines` from an enrolled student's private chat after posting a future assignment in a configured source and approving it in the review queue. [Bot API webhook replies](https://core.telegram.org/bots/api#making-requests-when-getting-updates)
+The webhook returns a Bot API `sendMessage` response to Telegram. It records the command update ID for retry deduplication. Buttons in new bot replies launch a Telegram Mini App. The server verifies Telegram’s production Ed25519 signature, bot ID and timestamp before displaying the account name. Confirmation redeems a launch once and creates the same type of personal account as browser sign-in. Launch data expires after ten minutes. [Telegram Mini App verification](https://core.telegram.org/bots/webapps#validating-data-for-third-party-use) Telegram handles the message delivery itself and does not return a delivery receipt for this response method. To check the live setup, send `/deadlines` from an enrolled student's private chat after posting a future assignment in a configured source and approving it in the review queue. [Bot API webhook replies](https://core.telegram.org/bots/api#making-requests-when-getting-updates)
 
 ## Announcement format and review
 
@@ -166,11 +146,12 @@ The local checks use Telegram update fixtures and a simulated OIDC provider. Liv
 | Location | Responsibility |
 | --- | --- |
 | `frontend/src/` | React/TypeScript dashboard, accessible calendar and dialogs, review editor |
-| `server/app.py`, `server/auth.py` | FastAPI routes, group-scoped dashboard, sessions and Telegram OIDC |
+| `server/app.py`, `server/auth.py` | FastAPI routes, personal dashboard, sessions and Telegram OIDC |
 | `server/bot.py` | Private Telegram commands, personal deadline lookup and webhook replies |
 | `server/ingest.py` | Shared parser, delivery deduplication, review and publication |
 | `server/migrations/` | Ordered, transactional PostgreSQL schema migrations |
 | `server/seed.py`, `fixtures/` | Week-relative demo data and local Bot API updates |
+| `server/chats.py`, `server/miniapp.py` | Telegram-verified chat subscriptions, moderator checks and Mini App launch verification |
 | `server/admin.py` | Operator provisioning and webhook registration |
 | `tests/` | API/database integration and React interaction tests |
 

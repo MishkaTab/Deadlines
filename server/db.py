@@ -54,3 +54,12 @@ def telegram_membership(cur, account):
         (account,),
     )
     return cur.fetchone()
+
+
+def registered_user(cur, account, name):
+    cur.execute(
+        """INSERT INTO users(telegram_id,name) VALUES(%s,%s) ON CONFLICT(telegram_id)
+           DO UPDATE SET telegram_id=excluded.telegram_id RETURNING id""",
+        (account, name.strip()[:200] or f"Пользователь {account}"),
+    )
+    return cur.fetchone()["id"]

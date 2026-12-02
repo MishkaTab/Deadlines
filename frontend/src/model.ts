@@ -13,6 +13,8 @@ export interface Change {
   link: string | null;
 }
 export interface Task {
+  source_id?: number;
+  timezone?: string;
   id: number;
   subject_id: number;
   title: string;
@@ -32,8 +34,22 @@ export interface Task {
 export interface Dashboard {
   tasks: Task[];
   subjects: Subject[];
-  sources: { id: number; label: string; enabled: boolean; last_seen: string | null }[];
-  me: { name: string; role: string; group_name: string; timezone: string; user_id: number };
+  subscriptions?: { chat_id: number; label: string; role: string }[];
+  sources: {
+    chat_id?: number;
+    can_review?: boolean;
+    id: number;
+    label: string;
+    enabled: boolean;
+    last_seen: string | null;
+  }[];
+  me: {
+    name: string;
+    role: string;
+    group_name: string;
+    timezone: string;
+    user_id: number;
+  };
   now: string;
 }
 export interface Fields {
@@ -47,6 +63,7 @@ export interface Fields {
   revision: number | null;
 }
 export interface Draft {
+  source_id?: number;
   id: number;
   has_existing: boolean;
   thread_id: number | null;
@@ -60,7 +77,11 @@ export interface Draft {
   message_id: number;
 }
 export type View = 'open' | 'done' | 'review';
-export const names = { open: 'Мои дедлайны', done: 'Выполненные', review: 'Очередь проверки' };
+export const names = {
+  open: 'Мои дедлайны',
+  done: 'Выполненные',
+  review: 'Очередь проверки',
+};
 export const sections = ['Просрочено', 'Сегодня', 'Ближайшие 7 дней', 'Позже'];
 
 export class ApiError extends Error {

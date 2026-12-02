@@ -65,12 +65,12 @@ def test_private_onboarding_and_retries(bot):
     reply = next(v for v in answers if "method" in v)
     assert reply["method"] == "sendMessage" and reply["chat_id"] == 9101
     assert (
-        reply["reply_markup"]["inline_keyboard"][0][0]["url"]
-        == "https://study.example/"
+        reply["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"]
+        == "https://study.example/?from=bot"
     )
     assert "deadlines!" in reply["text"] and "/deadlines" in reply["text"]
     assert "9101" in deliver(bot, dm("/id", 511)).json()["text"]
-    assert "/id" in deliver(bot, dm("/deadlines", 512)).json()["text"]
+    assert "/addchat" in deliver(bot, dm("/deadlines", 512)).json()["text"]
     help_text = deliver(bot, dm("/help", 513)).json()["text"]
     assert all("/" + cmd in help_text for cmd in COMMANDS)
     spoofed = dm("/deadlines", 517)
@@ -85,7 +85,7 @@ def test_private_onboarding_and_retries(bot):
         cur.execute("SELECT 1 FROM deliveries WHERE update_id BETWEEN 510 AND 519")
         assert cur.fetchone() is None
         cur.execute("SELECT 1 FROM users WHERE telegram_id=9101")
-        assert cur.fetchone() is None
+        assert cur.fetchone()
 
 
 def test_deadlines_in_private_chat_follow_membership_and_completion(
@@ -174,7 +174,7 @@ def test_deadlines_in_private_chat_follow_membership_and_completion(
         cur.execute(
             "DELETE FROM memberships WHERE user_id=(SELECT id FROM users WHERE telegram_id=9101)"
         )
-    assert "пока нет доступа" in deliver(bot, dm("/deadlines", 623)).json()["text"]
+    assert "/addchat" in deliver(bot, dm("/deadlines", 623)).json()["text"]
 
 
 @pytest.mark.parametrize("failed", [None, "setMyCommands", "setWebhook"])
@@ -216,6 +216,8 @@ def test_owner_registers_private_menu_and_webhook(bot, monkeypatch, failed, caps
                     "channel_post",
                     "edited_message",
                     "edited_channel_post",
+                    "my_chat_member",
+                    "chat_member",
                 ],
             },
         )
@@ -244,3 +246,185 @@ def test_register_display_name_without_database(monkeypatch, capsys):
         ]
     ]
     assert "confirmed" in capsys.readouterr().out
+
+
+@pytest.fixture
+def chat_roles(monkeypatch):
+    from server import chats
+
+    roles = {}
+
+    def telegram(method, **params):
+        if method == "getMe":
+            return {"id": 700, "username": "deadlines_test_bot"}
+        chat = params["chat_id"]
+        if method == "getChat":
+            return {"id": chat, "title": f"Семинар {chat}", "type": "supergroup"}
+        assert method == "getChatMember"
+        return {"status": roles.get((chat, params["user_id"]), "left")}
+
+    chats.bot_identity.cache_clear()
+    monkeypatch.setattr(chats, "telegram", telegram)
+    yield roles
+    chats.bot_identity.cache_clear()
+
+
+def share_chat(bot, chat, seq, user=9101, picker=1):
+    packet = dm("", seq, user)
+    packet["message"]["chat_shared"] = {
+        "request_id": picker,
+        "chat_id": chat,
+        "title": "Выбранный чат",
+    }
+    return deliver(bot, packet).json()
+
+
+def sign_in_registered(bot, user):
+    cookie = secrets.token_urlsafe()
+    with db() as cur:
+        cur.execute(
+            "INSERT INTO sessions(digest,user_id) SELECT %s,id FROM users WHERE telegram_id=%s",
+            (digest(cookie), user),
+        )
+    bot.cookies.set("sid", cookie)
+    bot.headers["X-Sroki-Request"] = "1"
+
+
+def post_assignment(bot, chat, seq):
+    return deliver(
+        bot,
+        {
+            "update_id": seq,
+            "message": {
+                "date": 1800000000,
+                "message_id": seq,
+                "chat": {"id": chat, "type": "supergroup", "title": f"Семинар {chat}"},
+                "text": f"Физика | Задание {seq} | 02.12.2099 23:00",
+            },
+        },
+    ).json()
+
+
+def test_personal_feed_and_forwarded_admin_link(bot, chat_roles, approve_message):
+    a, b = -1101, -1102
+    chat_roles.update(
+        {
+            (a, 700): "administrator",
+            (b, 700): "administrator",
+            (a, 9101): "creator",
+            (b, 9101): "member",
+            (b, 9102): "administrator",
+        }
+    )
+    deliver(bot, dm("/start", 801))
+    picker = deliver(bot, dm("/admin", 802)).json()["reply_markup"]["keyboard"]
+    assert {row[0]["request_chat"]["chat_is_channel"] for row in picker} == {
+        False,
+        True,
+    }
+    reviewer_picker = picker[0][0]["request_chat"]["request_id"]
+    admin = share_chat(bot, a, 803, picker=reviewer_picker)
+    assert "?start=admin_-1101" in admin["text"] and admin["reply_markup"][
+        "inline_keyboard"
+    ][0][0]["web_app"]["url"].endswith("/?from=bot&view=review")
+    assert "подключён" in share_chat(bot, b, 804)["text"]
+    assert (
+        "доступна администраторам"
+        in deliver(bot, dm("/start admin_-1102", 805)).json()["text"]
+    )
+    assert (
+        "не подтвердил ваше участие"
+        in deliver(bot, dm("/start admin_-1101", 806, 9103)).json()["text"]
+    )
+    assert (
+        "подключён" in deliver(bot, dm("/start admin_-1102", 807, 9102)).json()["text"]
+    )
+    assert post_assignment(bot, a, 811)["status"] == "review"
+    assert post_assignment(bot, b, 812)["status"] == "review"
+    sign_in_registered(bot, 9102)
+    draft_b = bot.get("/api/review").json()[0]
+    assert len(bot.get("/api/dashboard").json()["sources"]) == 1
+    sign_in_registered(bot, 9101)
+    assert [r["message_id"] for r in bot.get("/api/review").json()] == [811]
+    assert bot.post(f"/api/review/{draft_b['id']}/dismiss").status_code == 404
+    assert bot.get("/api/dashboard").json()["tasks"] == []
+    chat_roles[a, 9101] = "member"
+    draft = bot.get("/api/review").json()[0]
+    assert (
+        bot.post(
+            f"/api/review/{draft['id']}/publish", json={"tasks": draft["fields"]}
+        ).status_code
+        == 403
+    )
+    chat_roles[a, 9101] = "administrator"
+    approve_message(bot, 811)
+    sign_in_registered(bot, 9102)
+    approve_message(bot, 812)
+    sign_in_registered(bot, 9101)
+    tasks = bot.get("/api/dashboard").json()["tasks"]
+    assert {t["message_id"] for t in tasks} == {811, 812}
+    listing = deliver(bot, dm("/deadlines", 820)).json()["text"]
+    assert all(t["title"] in listing for t in tasks)
+    assert bot.put(
+        f"/api/assignments/{tasks[0]['id']}/completion", json={"done": True}
+    ).is_success
+    assert tasks[0]["title"] not in deliver(bot, dm("/deadlines", 821)).json()["text"]
+    sign_in_registered(bot, 9103)
+    assert bot.get("/api/dashboard").json()["sources"] == []
+    sign_in_registered(bot, 9101)
+    assert bot.delete(f"/api/subscriptions/{b}").is_success
+    assert [t["message_id"] for t in bot.get("/api/dashboard").json()["tasks"]] == [811]
+
+
+def test_pending_promote_leave_and_bot_removal(bot, chat_roles):
+    chat = -222
+
+    def change(seq, person, status, own=False):
+        chat_roles[chat, person] = status
+        kind = "my_chat_member" if own else "chat_member"
+        return deliver(
+            bot,
+            {
+                "update_id": seq,
+                kind: {
+                    "chat": {"id": chat},
+                    "new_chat_member": {"status": status, "user": {"id": person}},
+                },
+            },
+        )
+
+    assert "назначить администратором" in share_chat(bot, chat, 850)["text"]
+    sign_in_registered(bot, 9101)
+    dashboard = bot.get("/api/dashboard").json()
+    assert (
+        not dashboard["sources"] and dashboard["subscriptions"][0]["role"] == "pending"
+    )
+    assert post_assignment(bot, chat, 851)["status"] == "ignored"
+    chat_roles[chat, 9101] = "administrator"
+    assert change(852, 700, "administrator", True).is_success
+    assert post_assignment(bot, chat, 853)["status"] == "review"
+    assert len(bot.get("/api/review").json()) == 1
+    assert change(854, 9101, "member").is_success
+    assert bot.get("/api/review").status_code == 403
+    assert not bot.get("/api/dashboard").json()["sources"][0]["can_review"]
+    assert change(855, 700, "member", True).is_success
+    assert post_assignment(bot, chat, 856)["status"] == "ignored"
+    assert not bot.get("/api/dashboard").json()["sources"]
+    assert change(857, 700, "administrator", True).is_success
+    assert change(858, 9101, "left").is_success
+    dashboard = bot.get("/api/dashboard").json()
+    assert not dashboard["sources"] and not dashboard["subscriptions"]
+
+
+def test_subscription_does_not_grant_other_legacy_chat(bot, monkeypatch, chat_roles):
+    provision(monkeypatch, "group", "Старая группа")
+    for chat in (-301, -302):
+        provision(monkeypatch, "source", "Старая группа", str(chat), "Источник")
+    chat_roles[-301, 700] = "administrator"
+    chat_roles[-301, 9101] = "creator"
+    share_chat(bot, -301, 860)
+    post_assignment(bot, -301, 861)
+    post_assignment(bot, -302, 862)
+    sign_in_registered(bot, 9101)
+    assert [s["chat_id"] for s in bot.get("/api/dashboard").json()["sources"]] == [-301]
+    assert [d["message_id"] for d in bot.get("/api/review").json()] == [861]
