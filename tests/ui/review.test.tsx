@@ -8,7 +8,7 @@ it('validates the date on each selected split row and submits the entered local 
     id: 1,
     has_existing: false,
     reason: 'Уточните сроки.',
-    body: 'Подготовить схему и отчёт',
+    body: '📚 До понедельника подготовить схему и отчёт',
     label: 'ИВТ · Тема №12',
     thread_id: 12,
     topic_name: null,
@@ -19,6 +19,8 @@ it('validates the date on each selected split row and submits the entered local 
       {
         subject: 'Программирование',
         title: 'Схема',
+        date_is_approximate: true,
+        entities: [{ label: 'DATE', text: 'понедельника', start: 5, end: 17 }],
         description: '',
         due_date: '2026-11-30',
         due_time: null,
@@ -56,20 +58,22 @@ it('validates the date on each selected split row and submits the entered local 
     render(<Review data={data} onChange={finished} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Добавить задание' }));
     expect(screen.getByRole('heading', { name: 'ИВТ · Тема №12' })).toBeTruthy();
+    expect(screen.getByText('понедельника', { selector: 'mark' })).toBeTruthy();
+    expect(screen.getByLabelText('Дата сдачи (примерная)')).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/Название темы в Telegram/), {
       target: { value: 'Лабораторные' },
     });
     fireEvent.change(screen.getAllByLabelText('Название')[1], { target: { value: 'Отчёт' } });
-    fireEvent.change(screen.getAllByLabelText('Дата сдачи')[1], {
+    fireEvent.change(screen.getAllByLabelText(/Дата сдачи/)[1], {
       target: { value: '31.11.2026' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Опубликовать выбранные' }));
     expect(screen.getByRole('alert').textContent).toMatch(/Задание 2/);
     expect(posted).not.toHaveBeenCalled();
-    fireEvent.change(screen.getAllByLabelText('Дата сдачи')[0], {
+    fireEvent.change(screen.getAllByLabelText(/Дата сдачи/)[0], {
       target: { value: '01.12.2026' },
     });
-    fireEvent.change(screen.getAllByLabelText('Дата сдачи')[1], {
+    fireEvent.change(screen.getAllByLabelText(/Дата сдачи/)[1], {
       target: { value: '04.12.2026' },
     });
     fireEvent.change(screen.getAllByLabelText('Время, если указано')[1], {

@@ -117,7 +117,7 @@ def dashboard(request: Request):
         cur.execute(
             """SELECT a.id,a.subject_id,a.title,a.description,a.due_date,a.due_time,a.revision,
             g.timezone,m.source_id,c.completed_at,m.source_label AS source,m.link,m.message_id,m.sent_at,
-            COALESCE(approved.body, (SELECT d.body FROM deliveries d WHERE d.source_id=m.source_id AND d.message_id=m.message_id
+            COALESCE(approved.body, (SELECT d.body FROM deliveries d WHERE d.source_id=m.source_id AND d.message_id=m.message_id AND d.body<>''
              ORDER BY d.revised_at,d.update_id LIMIT 1)) AS original_text
             FROM assignments a JOIN telegram_message_sources m ON m.id=a.origin_id
             JOIN source_access x ON x.source_id=m.source_id JOIN study_groups g ON g.id=a.group_id

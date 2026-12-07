@@ -1435,3 +1435,9 @@ dd {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.original blockquote mark {
+  background: rgba(60, 134, 255, 0.23);
+  color: inherit;
+  border-radius: 0.15em;
+}

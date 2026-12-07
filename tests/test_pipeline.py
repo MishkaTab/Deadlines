@@ -5,7 +5,7 @@ from pathlib import Path
 
 from server.app import cutoff
 from server.db import db, migrate
-from server.ingest import extract, source_link
+from server.ingest import source_link
 from server.seed import seed
 
 PACKETS = Path(__file__).resolve().parents[1] / "fixtures"
@@ -72,7 +72,7 @@ def test_ambiguous_split_publish_once_and_dismiss(browser):
     drafts = r.get("/api/review").json()
     draft = drafts[-1]
     assert draft["body"] == fixture("review")["message"]["text"]
-    assert draft["fields"][0]["due_date"] == ""
+    assert draft["fields"][0]["due_date"] == "2026-11-30"
     fields = [
         dict(subject="Программирование", title=title, due_date="2026-12-09")
         for title in ("Схема базы", "Отчёт по практике")
@@ -91,12 +91,12 @@ def test_uncertain_edit_and_link_rescheduling(browser, approve_message):
     r = browser()
     data = fixture("structured")
     lines = ["Физика | Лабораторная | 11.12.2026", "Физика | Практика | 12.12.2026"]
-    data["channel_post"]["text"] = "\n".join(lines)
+    data["channel_post"]["text"] = "Дедлайны:\n" + "\n".join(lines)
     assert send(r, data) == "review"
     approve_message(r, 701)
     initial = [t for t in tasks(r) if t["message_id"] == 701]
     edit = fixture("edit")
-    edit["edited_channel_post"]["text"] = "\n".join(reversed(lines))
+    edit["edited_channel_post"]["text"] = "Дедлайны:\n" + "\n".join(reversed(lines))
     assert send(r, edit) == "review"
     draft = r.get("/api/review").json()[-1]
     assert [f["target"] for f in draft["fields"]] == [
@@ -144,26 +144,8 @@ def test_uncertain_edit_and_link_rescheduling(browser, approve_message):
 def test_time_boundaries_and_parser():
     # Sunday 21:00 UTC is Monday midnight in Moscow.
     sent = datetime(2026, 11, 29, 21, 0, tzinfo=timezone.utc)
-    for label, expected in [
-        ("сегодня", "2026-11-30"),
-        ("завтра", "2026-12-01"),
-        ("послезавтра", "2026-12-02"),
-    ]:
-        fields, auto = extract("Физика | Отчёт | " + label, sent, "Europe/Moscow", [])
-        assert (
-            not auto
-            and fields[0]["due_date"] == expected
-            and fields[0]["due_time"] is None
-        )
     assert cutoff(date(2026, 11, 29), None, "Europe/Moscow") == sent
     assert cutoff(date(2026, 11, 30), time(0, 0), "Europe/Moscow") == sent
-    for text in [
-        "A | B | 31.02.2026",
-        "A | B | 04/05/26",
-        "A | B | 07.12.2026 25:00",
-        "Перенос | B | 07.12.2026",
-    ]:
-        assert not extract(text, sent, "Europe/Moscow", [])[1]
     assert source_link({"id": -1, "type": "group"}, 77) is None
     assert (
         source_link({"id": -100123, "type": "supergroup"}, 77)
@@ -212,12 +194,14 @@ def test_uncertain_edit_requires_explicit_identity_decision(browser, approve_mes
     r = browser()
     original = fixture("structured")
     original["channel_post"]["text"] = (
-        "Физика | Отчёт | 04.12.2026\nФизика | Доклад | 05.12.2026"
+        "Дедлайны:\nФизика | Отчёт | 04.12.2026\nФизика | Доклад | 05.12.2026"
     )
     assert send(r, original) == "review"
     approve_message(r, 701)
     edit = fixture("edit")
-    edit["edited_channel_post"]["text"] = "Физика | Новый вариант | 06.12.2026"
+    edit["edited_channel_post"]["text"] = (
+        "Дедлайны:\nФизика | Новый вариант | 06.12.2026"
+    )
     assert send(r, edit) == "review"
     draft = r.get("/api/review").json()[-1]
     assert draft["has_existing"]
@@ -257,7 +241,7 @@ def test_topic_provenance_on_draft_task_and_edit(browser, approve_message):
             },
         }
 
-    original = packet(1, 701, text="Физика | Отчёт | 15.12.2026")
+    original = packet(1, 701, text="Дедлайны:\nФизика | Отчёт | 15.12.2026")
     assert send(reviewer, original) == "review"
     draft = reviewer.get("/api/review").json()[-1]
     assert draft["label"] == "Поток ИВТ · Тема №80"
@@ -271,14 +255,16 @@ def test_topic_provenance_on_draft_task_and_edit(browser, approve_message):
     quoted = packet(
         4,
         703,
-        text="Физика | Семинар | 21.12.2026",
+        text="Дедлайны:\nФизика | Семинар | 21.12.2026",
         reply_to_message=created["message"],
     )
     assert send(reviewer, quoted) == "review"
     draft = reviewer.get("/api/review").json()[-1]
     assert draft["topic_name"] == "Лабораторные по физике"
     assert reviewer.post(f"/api/review/{draft['id']}/dismiss").is_success
-    edit = packet(5, 701, text="Физика | Отчёт | 18.12.2026", edit_date=1795942900)
+    edit = packet(
+        5, 701, text="Дедлайны:\nФизика | Отчёт | 18.12.2026", edit_date=1795942900
+    )
     edit["edited_message"] = edit.pop("message")
     assert send(reviewer, edit) == "review"
     task = next(t for t in tasks(student) if t["message_id"] == 701)
@@ -302,7 +288,10 @@ def test_unseen_topic_name_and_replaced_draft(browser, approve_message):
     old = r.get("/api/review").json()[-1]
     data["update_id"] += 150
     data["edited_message"] = data.pop("channel_post")
-    post.update(edit_date=post["date"] + 60, text="Физика | Новая версия | 10.12.2026")
+    post.update(
+        edit_date=post["date"] + 60,
+        text="Дедлайны:\nФизика | Новая версия | 10.12.2026",
+    )
     assert send(r, data) == "review"
     path = f"/api/review/{old['id']}/publish"
     assert r.post(path, json={"tasks": old["fields"]}).status_code == 409
@@ -327,3 +316,113 @@ def test_unseen_topic_name_and_replaced_draft(browser, approve_message):
         next(t for t in tasks(student) if t["id"] == task["id"])["source"]
         == task["source"]
     )
+
+
+def test_filter_chat_and_extract_multiple_deadlines_in_local_time(browser):
+    reviewer = browser()
+    packet = fixture("structured")
+    msg = packet["channel_post"]
+    # Tokyo has crossed midnight; Moscow and UTC are still on Monday.
+    with db() as cur:
+        cur.execute("UPDATE study_groups SET timezone='Asia/Tokyo' WHERE is_demo")
+    msg["date"] = int(datetime(2026, 12, 7, 15, 15, tzinfo=timezone.utc).timestamp())
+    original_queue = reviewer.get("/api/review").json()
+    for i, chatter in enumerate(
+        (
+            "Let's meet Friday at 6",
+            "No homework tomorrow",
+            "I submitted it yesterday",
+            "Мы встречаемся в пятницу в 18:00",
+        ),
+        1010,
+    ):
+        msg.update(message_id=i, text=chatter)
+        packet["update_id"] = i + 80000
+        assert send(reviewer, packet) == "ignored"
+        assert send(reviewer, packet) == "duplicate"
+    assert reviewer.get("/api/review").json() == original_queue
+    with db() as cur:
+        cur.execute(
+            "SELECT body FROM deliveries WHERE message_id BETWEEN 1010 AND 1013"
+        )
+        assert [row["body"] for row in cur.fetchall()] == [""] * 4
+        cur.execute("SELECT 1 FROM messages WHERE message_id BETWEEN 1010 AND 1013")
+        assert cur.fetchone() is None
+
+    msg["message_id"] = 1020
+    msg.pop("text")
+    msg["caption"] = "📚 Дедлайны:\n— математика до завтра\n— физика до конца недели"
+    packet["update_id"] = 81020
+    assert send(reviewer, packet) == "review"
+    draft = reviewer.get("/api/review").json()[-1]
+    assert draft["body"] == msg["caption"]
+    assert [
+        (f["title"], f["due_date"], f["date_is_approximate"]) for f in draft["fields"]
+    ] == [("Математика", "2026-12-09", False), ("Физика", "2026-12-13", True)]
+    for f in draft["fields"]:
+        assert f["due_time"] is None and 0 <= f["confidence"] <= 1
+        assert any(e["label"] == "DATE" for e in f["entities"])
+        assert all(
+            draft["body"][e["start"] : e["end"]] == e["text"] for e in f["entities"]
+        )
+
+    msg.pop("caption")
+    msg.update(message_id=1021, text="Math due Mon, physics due Wed")
+    packet["update_id"] += 1
+    assert send(reviewer, packet) == "review"
+    rows = reviewer.get("/api/review").json()[-1]["fields"]
+    assert [(r["title"], r["due_date"]) for r in rows] == [
+        ("Math", "2026-12-14"),
+        ("Physics", "2026-12-09"),
+    ]
+    assert all(t["message_id"] not in (1020, 1021) for t in tasks(reviewer))
+
+
+def test_irrelevant_edits_supersede_pending_and_preserve_publication(browser):
+    r = browser()
+    start = int(datetime(2026, 12, 7, 21, 15, tzinfo=timezone.utc).timestamp())
+
+    def delivery(seq, msg, body, after=None):
+        content = {
+            "chat": fixture("structured")["channel_post"]["chat"],
+            "message_id": msg,
+            "text": body,
+            "date": start,
+        }
+        if after is not None:
+            content["edit_date"] = start + after
+        return {
+            "update_id": seq,
+            "edited_channel_post" if after is not None else "channel_post": content,
+        }
+
+    original = delivery(82001, 1101, "Lab 3 due Friday 23:59")
+    ignored = delivery(82002, 1101, "Thank you!", after=60)
+    assert send(r, ignored) == "ignored"
+    assert send(r, original) == "stale"
+    assert not any(d["message_id"] == 1101 for d in r.get("/api/review").json())
+    assert (
+        send(r, delivery(82003, 1101, "Lab 3 due tomorrow 23:59", after=86400))
+        == "review"
+    )
+    draft = r.get("/api/review").json()[-1]
+    fields = draft["fields"][0]
+    assert (fields["title"], fields["due_date"], fields["due_time"]) == (
+        "Lab 3",
+        "2026-12-09",
+        "23:59",
+    )
+    assert r.post(
+        f"/api/review/{draft['id']}/publish",
+        json={"tasks": [{**fields, "subject": "Физика"}]},
+    ).is_success
+    assert send(r, delivery(82004, 1101, "Lab 3 due Monday", after=86460)) == "review"
+    pending = r.get("/api/review").json()[-1]
+    assert (
+        send(r, delivery(82005, 1101, "No homework tomorrow", after=86500)) == "ignored"
+    )
+    assert not any(d["message_id"] == 1101 for d in r.get("/api/review").json())
+    assert r.post(f"/api/review/{pending['id']}/dismiss").status_code == 409
+    published = next(t for t in tasks(r) if t["message_id"] == 1101)
+    assert published["original_text"] == "Lab 3 due tomorrow 23:59"
+    assert published["due_date"] == "2026-12-09"

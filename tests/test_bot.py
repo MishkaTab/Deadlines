@@ -116,7 +116,9 @@ def test_deadlines_in_private_chat_follow_membership_and_completion(
             "update_id": seq,
             "channel_post": {
                 "message_id": seq,
-                "date": 1800000000,
+                "date": int(
+                    (datetime.now(ZoneInfo(zone)) - timedelta(days=2)).timestamp()
+                ),
                 "chat": {"id": chat, "type": "channel"},
                 "text": text,
             },
@@ -124,10 +126,17 @@ def test_deadlines_in_private_chat_follow_membership_and_completion(
         return deliver(bot, packet).json()["status"]
 
     assert post(-911, 610, "/deadlines@test_bot") == "ignored"
-    assert post(-911, 611, "Уточнить срок отчёта") == "review"
-    assert post(-922, 612, f"История | Чужое задание | {today:%d.%m.%Y}") == "review"
+    assert post(-911, 611, "Уточнить срок отчёта") == "ignored"
     assert (
-        post(-911, 613, f"Физика | Просрочено | {today - timedelta(days=1):%d.%m.%Y}")
+        post(-922, 612, f"Дедлайны:\nИстория | Чужое задание | {today:%d.%m.%Y}")
+        == "review"
+    )
+    assert (
+        post(
+            -911,
+            613,
+            f"Дедлайны:\nФизика | Просрочено | {today - timedelta(days=1):%d.%m.%Y}",
+        )
         == "review"
     )
     assert post(-911, 614, f"Физика | Сдать конспект | {today:%d.%m.%Y}") == "review"

@@ -22,6 +22,33 @@ function isoDate(value: string) {
     : null;
 }
 
+function SourceText({ draft }: { draft: Draft }) {
+  // Python offsets count Unicode code points, including a single position for an emoji.
+  const chars = Array.from(draft.body);
+  const spans = draft.fields
+    .flatMap((f) => f.entities ?? [])
+    .filter((e) => e.label === 'DATE' || e.label === 'TIME')
+    .sort((a, b) => a.start - b.start);
+  const chunks = [];
+  let cursor = 0;
+  for (const { start, end, text } of spans) {
+    if (
+      start < cursor ||
+      end <= start ||
+      end > chars.length ||
+      chars.slice(start, end).join('') !== text
+    )
+      continue;
+    chunks.push(chars.slice(cursor, start).join(''), <mark key={start}>{text}</mark>);
+    cursor = end;
+  }
+  return (
+    <blockquote>
+      {draft.body ? [...chunks, chars.slice(cursor).join('')] : 'Текст объявления удалён.'}
+    </blockquote>
+  );
+}
+
 function Editor({
   draft,
   data,
@@ -121,7 +148,7 @@ function Editor({
         <p className="muted small">
           Сообщение № {draft.message_id} · {stamp(draft.sent_at, data.me.timezone)}
         </p>
-        <blockquote>{draft.body || 'Текст объявления удалён.'}</blockquote>
+        <SourceText draft={draft} />
         {draft.link && (
           <a href={draft.link} target="_blank" rel="noreferrer">
             Открыть в Telegram
@@ -216,7 +243,7 @@ function Editor({
               </label>
               <div className="two">
                 <label>
-                  Дата сдачи
+                  {row.date_is_approximate ? 'Дата сдачи (примерная)' : 'Дата сдачи'}
                   <input
                     type="text"
                     placeholder="ДД.ММ.ГГГГ"

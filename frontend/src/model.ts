@@ -53,6 +53,9 @@ export interface Dashboard {
   now: string;
 }
 export interface Fields {
+  date_is_approximate?: boolean;
+  confidence?: number;
+  entities?: { label: string; text: string; start: number; end: number }[];
   subject: string;
   title: string;
   description: string;

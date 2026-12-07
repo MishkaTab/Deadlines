@@ -92,7 +92,7 @@ def test_group_isolation_and_webhook(sandbox, monkeypatch, approve_message):
             "date": 1795942800,
             "message_id": 89,
             "chat": {"id": -9001, "type": "group"},
-            "text": "Физика | Колебания | 14.12.2026",
+            "text": "Дедлайны:\nФизика | Колебания | 14.12.2026",
         },
     }
     url = "/api/telegram/webhook"
@@ -260,7 +260,7 @@ def test_enrollment_and_group_deadlines(sandbox, monkeypatch, capsys, approve_me
                 "date": 1800000000,
                 "message_id": 1,
                 "chat": {"id": -number, "type": "channel"},
-                "text": f"Физика | {title} | 11.03.2099 18:00",
+                "text": f"Дедлайны:\nФизика | {title} | 11.03.2099 18:00",
             },
         }
         assert (

@@ -123,13 +123,18 @@ def seed():
                 and now.minute == 59
             ):
                 clock = ""
-            text = f"{SUBJECTS[subject][0]} | {title} | {due:%d.%m.%Y} {clock}".strip()
+            text = f"Дедлайны:\n{SUBJECTS[subject][0]} | {title} | {due:%d.%m.%Y} {clock}".strip()
             packet = {
                 "update_id": i,
                 "message": {
                     "chat": {"id": DEMO_CHAT, "type": "group"},
                     "message_id": i,
-                    "date": int(now.timestamp()),
+                    "date": int(
+                        min(
+                            now,
+                            now.replace(year=due.year, month=due.month, day=due.day),
+                        ).timestamp()
+                    ),
                     "text": text,
                 },
             }
@@ -155,6 +160,6 @@ def seed():
         packet["update_id"] = 10
         packet["message"].update(
             message_id=10,
-            text="Дискретная математика: разобрать обход графа на завтра.\nПодготовьте примеры деревьев к следующему семинару.",
+            text="Дискретная математика: сдайте задание по обходу графа завтра.\nПодготовьте примеры деревьев к следующему семинару.",
         )
         ingest(cur, packet, group)
