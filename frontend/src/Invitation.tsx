@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Icon } from './components';
+import { AccessPage } from './components';
 import { api, ApiError, errorText } from './model';
 
 export default function Invitation({ token }: { token: string }) {
@@ -37,35 +37,29 @@ export default function Invitation({ token }: { token: string }) {
     }
   }
   return (
-    <main className="welcome">
-      <div className="welcome-card panel">
-        <div className="brand">
-          <Icon name="bookmark" size={30} />
-          deadlines
-        </div>
-        <h1>Приглашение в группу</h1>
-        {group ? (
-          <p>
-            Войдите через Telegram, чтобы вступить в группу <strong>{group}</strong> и увидеть её
-            задания.
-          </p>
-        ) : (
-          !error && <p role="status">Проверяем приглашение…</p>
-        )}
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
-        {group && (
-          <button className="primary" onClick={() => void join()} disabled={busy}>
-            {busy ? 'Переходим в Telegram…' : 'Вступить через Telegram'}
-          </button>
-        )}
-        <a className="quiet" href="/">
-          В кабинет
-        </a>
-      </div>
-    </main>
+    <AccessPage>
+      <h1>Приглашение в группу</h1>
+      {group ? (
+        <p>
+          Войдите через Telegram, чтобы вступить в группу <strong>{group}</strong> и увидеть её
+          задания.
+        </p>
+      ) : (
+        !error && <p role="status">Проверяем приглашение…</p>
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      {group && (
+        <button className="primary" onClick={() => void join()} disabled={busy}>
+          {busy ? 'Переходим в Telegram…' : 'Вступить через Telegram'}
+        </button>
+      )}
+      <a className="quiet" href="/">
+        В кабинет
+      </a>
+    </AccessPage>
   );
 }

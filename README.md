@@ -18,7 +18,7 @@ From this directory, run:
 ./demo.sh
 ```
 
-Open [the dashboard](http://127.0.0.1:8017/). The first visit signs in as **Алина Морозова**, the demo reviewer. The seed uses the current Moscow date and week. Click the profile at the bottom of the sidebar (the avatar on mobile) to switch to **Анна Лебедева** or **Иван Соколов**. Sign-out returns to a profile chooser.
+Open [the dashboard](http://127.0.0.1:8017/). The first visit signs in as **Алина Морозова**, the demo reviewer. The seed uses the current Moscow date and week. Open the profile at the top right (the avatar on mobile) to switch to **Анна Лебедева** or **Иван Соколов**. After signing out, select «Выбрать демо-профиль» on the home page.
 
 The script runs on macOS or Linux with Bash, Python 3.11+, curl, tar and internet access for the first installation. It creates a Python virtual environment, installs the locked frontend dependencies, builds React, and serves the application with FastAPI. It uses Node.js 22.13+ with npm when available. Otherwise it downloads a checksum-verified Node distribution into the checkout. No global software installation or Telegram credentials are required.
 

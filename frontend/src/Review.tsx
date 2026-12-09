@@ -139,7 +139,7 @@ function Editor({
   }
   return (
     <article className="review-card panel">
-      <div className="original">
+      <div className="original paper">
         <div className="kicker">
           <Icon name="send" size={16} />
           Источник в Telegram

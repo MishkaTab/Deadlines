@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Calendar, Icon, Modal } from './components';
+import { AccessPage, Brand, Calendar, Icon, Modal } from './components';
 import { Review } from './Review';
 import Home, { rememberReview } from './Home';
 import {
@@ -299,38 +299,28 @@ export default function App() {
   if (!data) {
     if (!ready || launch) {
       return (
-        <main className="welcome">
-          <div className="welcome-card panel">
-            <div className="brand">
-              <Icon name="bookmark" size={30} />
-              deadlines
-            </div>
-            {!ready ? (
-              <p role="status">Загрузка дедлайнов…</p>
-            ) : (
-              launch && (
-                <>
-                  <h1>Вход в кабинет</h1>
-                  <p className="muted">
-                    Подтвердите, с каким аккаунтом Telegram открыть ваши задания.
+        <AccessPage>
+          {!ready ? (
+            <p role="status">Загрузка дедлайнов…</p>
+          ) : (
+            launch && (
+              <>
+                <h1>Вход в кабинет</h1>
+                <p className="muted">
+                  Подтвердите, с каким аккаунтом Telegram открыть ваши задания.
+                </p>
+                {loginError && (
+                  <p role="alert" className="error">
+                    {loginError}
                   </p>
-                  {loginError && (
-                    <p role="alert" className="error">
-                      {loginError}
-                    </p>
-                  )}
-                  <button
-                    className="primary"
-                    onClick={() => void confirmLaunch()}
-                    disabled={pending}
-                  >
-                    Продолжить как {launch.name}
-                  </button>
-                </>
-              )
-            )}
-          </div>
-        </main>
+                )}
+                <button className="primary" onClick={() => void confirmLaunch()} disabled={pending}>
+                  Продолжить как {launch.name}
+                </button>
+              </>
+            )
+          )}
+        </AccessPage>
       );
     }
     return (
@@ -425,11 +415,8 @@ export default function App() {
   }
   return (
     <div className="shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <Icon name="bookmark" size={34} />
-          <span>deadlines</span>
-        </div>
+      <header className="app-header">
+        <Brand />
         <nav aria-label="Разделы">
           {(Object.keys(names) as View[])
             .filter((v) => v !== 'review' || me.role === 'reviewer')
@@ -440,7 +427,7 @@ export default function App() {
                 aria-current={v === view ? 'page' : undefined}
                 onClick={() => navigate(v)}
               >
-                <Icon name={navIcons[v]} size={26} />
+                <Icon name={navIcons[v]} size={18} />
                 <span>{names[v]}</span>
               </button>
             ))}
@@ -467,17 +454,29 @@ export default function App() {
             <Icon name="logout" />
           </button>
         </div>
-      </aside>
+      </header>
       <main className="workspace">
         <header className="top">
           <div>
-            <h1>{names[view]}</h1>
+            <h1>
+              {view === 'open' ? (
+                <>
+                  Мои <em>дедлайны</em>
+                </>
+              ) : view === 'review' ? (
+                <>
+                  Очередь <em>проверки</em>
+                </>
+              ) : (
+                names[view]
+              )}
+            </h1>
             <p>
               {view === 'open'
-                ? 'Проверенные задания из ваших чатов, по сроку сдачи.'
+                ? 'Задания из ваших чатов в порядке сдачи.'
                 : view === 'done'
                   ? 'За последние 7 дней вы закрыли ' + recent + ' ' + pluralTasks(recent)
-                  : 'Объявления из ваших чатов перед публикацией'}
+                  : 'Сверьте задания с объявлением и опубликуйте верные сроки.'}
             </p>
           </div>
           {view !== 'review' && (
@@ -500,7 +499,7 @@ export default function App() {
               <label className="search">
                 <Icon name="search" size={23} />
                 <input
-                  placeholder="Поиск…"
+                  placeholder="Найти задание"
                   aria-label="Поиск"
                   type="search"
                   value={search}
@@ -544,9 +543,12 @@ export default function App() {
                 {view === 'open' && (
                   <>
                     {featured ? (
-                      <section className="featured panel">
+                      <section className="featured paper">
                         <div className="feature-copy">
-                          <div className="feature-label">Ближайший дедлайн</div>
+                          <div className="feature-label">
+                            <Icon name="clock" size={15} />
+                            Ближайший дедлайн
+                          </div>
                           <h2>{featured.title}</h2>
                           <small>{subj(featured)}</small>
                         </div>
@@ -563,7 +565,7 @@ export default function App() {
                           )}
                         </div>
                         <button className="primary" onClick={() => setPop(featured.id)}>
-                          Открыть задание
+                          Открыть задание <Icon name="right" size={16} />
                         </button>
                       </section>
                     ) : (

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Icon } from './components';
+import { Brand, Icon } from './components';
 import './home.css';
 
 export function rememberReview() {
@@ -45,10 +45,7 @@ export default function Home({ actions, error }: { actions: ReactNode; error: st
   return (
     <main className="home">
       <header className="home-header">
-        <div className="brand">
-          <Icon name="bookmark" size={27} />
-          deadlines
-        </div>
+        <Brand />
         <a href="#how-it-works" onClick={rememberReview}>
           Как это работает <Icon name="down" size={15} />
         </a>

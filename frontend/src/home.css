@@ -1,5 +1,4 @@
 .home {
-  --home-accent: #aab9ff;
   max-width: 1240px;
   padding: 0 clamp(20px, 5vw, 72px) 52px;
   margin-inline: auto;
@@ -19,7 +18,7 @@
   letter-spacing: -0.05em;
 }
 .home-header .brand svg {
-  color: var(--home-accent);
+  color: var(--accent);
 }
 .home-header a,
 .home-bot-link {
@@ -52,7 +51,7 @@
 }
 .home-intro h1 em {
   display: block;
-  color: var(--home-accent);
+  color: var(--accent);
   font-style: normal;
 }
 .home-lead {
@@ -77,8 +76,8 @@
   min-height: 48px;
   padding: 12px 19px;
   border-radius: 9px;
-  color: #131b37;
-  background: #b3c1ff;
+  color: var(--button-ink);
+  background: var(--button);
   font-size: 1rem;
   font-weight: 650;
   line-height: 1.4;
@@ -124,9 +123,7 @@
   border-radius: 20px;
   color: #21283d;
   background-color: #9facdf;
-  background-image:
-    linear-gradient(#3948781c 1px, transparent 1px),
-    linear-gradient(90deg, #3948781c 1px, transparent 1px);
+  background-image: var(--grid);
   background-size: 20px 20px;
 }
 .agenda-example figcaption {
@@ -139,7 +136,7 @@
   position: relative;
   padding: 25px clamp(18px, 2.1vw, 30px) 17px;
   border-radius: 4px 11px 8px 4px;
-  background: #fcfaf4;
+  background: var(--paper);
   box-shadow:
     3px 5px 0 #d7daf0,
     4px 7px 0 #68739a,
@@ -153,11 +150,11 @@
   top: 0;
   width: 18px;
   height: 34px;
-  background: #5a68b2;
+  background: var(--ribbon);
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
 }
 .agenda-sheet h2 {
-  font-family: Georgia, 'Times New Roman', serif;
+  font-family: var(--serif);
   font-weight: 500;
   font-size: clamp(1.6rem, 2.3vw, 2rem);
   line-height: 1.1;
@@ -228,7 +225,7 @@
 }
 .home-guide li > svg {
   margin-top: 2px;
-  color: var(--home-accent);
+  color: var(--accent);
 }
 .home-guide h3 {
   font-size: 1.04rem;

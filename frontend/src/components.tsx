@@ -75,6 +75,28 @@ export function Icon({ name, size = 20 }: { name: keyof typeof paths; size?: num
     </svg>
   );
 }
+export function Brand() {
+  return (
+    <span className="brand">
+      <Icon name="bookmark" size={27} />
+      deadlines
+    </span>
+  );
+}
+
+export function AccessPage({ children }: { children: ReactNode }) {
+  return (
+    <main className="access-page">
+      <header className="access-header">
+        <Brand />
+      </header>
+      <div className="access-stage">
+        <section className="access-sheet paper">{children}</section>
+      </div>
+    </main>
+  );
+}
+
 export function Modal({
   title,
   children,
@@ -154,7 +176,7 @@ export function Calendar({
     setMonth(d.toISOString().slice(0, 10));
   };
   return (
-    <aside className="rail panel" aria-label="Календарь и предметы">
+    <aside className="rail" aria-label="Календарь и предметы">
       <div className="calendar">
         <header>
           <button className="icon" aria-label="Предыдущий месяц" onClick={() => changeMonth(-1)}>
