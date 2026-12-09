@@ -2,6 +2,14 @@
 
 A Russian-language assignment dashboard for students following multiple Telegram chats. Each student sees approved deadlines from their sources and keeps personal completion records. Reviewers turn Telegram announcements into assignments and resolve deadline changes.
 
+## Материалы проекта
+
+- [План подготовки к защите](docs/defense/preparation-plan.txt) и [сценарий демонстрации с тестовыми сообщениями](docs/defense/demo-script.txt).
+- [Черновая презентация PowerPoint](docs/defense/Deadlines-EDIT.pptx) — ранняя версия на 12 слайдов. Для защиты по методичке потребуется версия на 5–6 слайдов. Приведённые в черновике показатели требуют подтверждения результатами пилота.
+- [Исходное техническое задание](docs/design/original-brief.md) и [референс кабинета](docs/design/dashboard-reference.jpg). На раннем этапе проект назывался «сроки».
+- Главная страница на компьютере — [до](docs/design/before-desktop.png) и [после](docs/design/after-desktop.png). Мобильный экран — [до](docs/design/before-mobile.png) и [после](docs/design/after-mobile.png).
+- [Инструкция для редизайна](skills/site-redesign/SKILL.md), которую применили при обновлении главной страницы.
+
 ## Start the local demo
 
 From this directory, run:

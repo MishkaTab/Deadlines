@@ -1,0 +1,290 @@
+.home {
+  --home-accent: #aab9ff;
+  max-width: 1240px;
+  padding: 0 clamp(20px, 5vw, 72px) 52px;
+  margin-inline: auto;
+  color: #f0f1f8;
+}
+.home-header {
+  min-height: 86px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 1px solid #303441;
+}
+.home-header .brand {
+  gap: 8px;
+  font-size: 1.5rem;
+  letter-spacing: -0.05em;
+}
+.home-header .brand svg {
+  color: var(--home-accent);
+}
+.home-header a,
+.home-bot-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  color: #c4ccdf;
+  font-size: 0.95rem;
+  text-decoration: none;
+}
+.home-header a:hover,
+.home-bot-link:hover {
+  color: white;
+  text-decoration: underline;
+}
+.home-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.19fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(30px, 4.8vw, 82px);
+  padding-block: clamp(54px, 6vw, 90px);
+}
+.home-intro h1 {
+  font-size: clamp(3.05rem, 5.5vw, 4.9rem);
+  line-height: 1.04;
+  font-weight: 660;
+  letter-spacing: -0.05em;
+}
+.home-intro h1 em {
+  display: block;
+  color: var(--home-accent);
+  font-style: normal;
+}
+.home-lead {
+  max-width: 42ch;
+  margin-top: 22px;
+  font-size: 1.16rem;
+  line-height: 1.55;
+  color: #c3cad9;
+}
+.home-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  margin-top: 28px;
+}
+.home-primary {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 12px 19px;
+  border-radius: 9px;
+  color: #131b37;
+  background: #b3c1ff;
+  font-size: 1rem;
+  font-weight: 650;
+  line-height: 1.4;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.home-primary:hover {
+  background: #c8d2ff;
+}
+.home summary:focus-visible,
+.home h2:focus-visible {
+  outline: 2px solid #86bfff;
+  outline-offset: 4px;
+}
+.home-profiles {
+  max-width: 100%;
+}
+.home-profiles summary::-webkit-details-marker {
+  display: none;
+}
+.home-profiles[open] summary {
+  margin-bottom: 8px;
+}
+.home-profiles[open] summary svg {
+  transform: rotate(180deg);
+}
+.home-profiles button {
+  min-height: 48px;
+}
+.home-error {
+  margin-top: 16px;
+  padding-left: 12px;
+  border-left: 3px solid #ef988f;
+  color: #ffc6be;
+  line-height: 1.5;
+}
+.agenda-example {
+  position: relative;
+  isolation: isolate;
+  margin: 0;
+  padding: 22px clamp(23px, 3.6vw, 54px) 36px;
+  border-radius: 20px;
+  color: #21283d;
+  background-color: #9facdf;
+  background-image:
+    linear-gradient(#3948781c 1px, transparent 1px),
+    linear-gradient(90deg, #3948781c 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.agenda-example figcaption {
+  margin-bottom: 19px;
+  font-size: 0.81rem;
+  font-weight: 600;
+  color: #283659;
+}
+.agenda-sheet {
+  position: relative;
+  padding: 25px clamp(18px, 2.1vw, 30px) 17px;
+  border-radius: 4px 11px 8px 4px;
+  background: #fcfaf4;
+  box-shadow:
+    3px 5px 0 #d7daf0,
+    4px 7px 0 #68739a,
+    0 12px 20px #252e5324;
+  transform: rotate(-2deg);
+}
+.agenda-sheet::before {
+  position: absolute;
+  content: '';
+  right: 24px;
+  top: 0;
+  width: 18px;
+  height: 34px;
+  background: #5a68b2;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
+}
+.agenda-sheet h2 {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-weight: 500;
+  font-size: clamp(1.6rem, 2.3vw, 2rem);
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+  padding-right: 24px;
+}
+.agenda-day {
+  padding-block: 16px;
+  border-bottom: 1px solid #d7d8d6;
+}
+.agenda-day > p {
+  margin-bottom: 8px;
+  color: #5b6273;
+  font-size: 0.82rem;
+}
+.agenda-entry {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.agenda-entry strong {
+  display: block;
+  font-size: 1.03rem;
+  font-weight: 650;
+}
+.agenda-entry span {
+  display: block;
+  margin-top: 3px;
+  color: #525968;
+  font-size: 0.87rem;
+}
+.agenda-entry time {
+  color: #39477e;
+  font-size: 0.98rem;
+  font-variant-numeric: tabular-nums;
+}
+.agenda-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 13px;
+  color: #515a70;
+  font-size: 0.82rem;
+}
+.home-guide {
+  padding-top: 30px;
+  border-top: 1px solid #303441;
+}
+.home-guide h2 {
+  font-size: 1.65rem;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  width: fit-content;
+}
+.home-guide ol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(20px, 3vw, 46px);
+  list-style: none;
+  padding: 0;
+  margin: 28px 0 0;
+}
+.home-guide li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.home-guide li > svg {
+  margin-top: 2px;
+  color: var(--home-accent);
+}
+.home-guide h3 {
+  font-size: 1.04rem;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.home-guide p {
+  margin-top: 6px;
+  color: #acb6ca;
+  font-size: 0.96rem;
+  line-height: 1.55;
+}
+@media (max-width: 740px) {
+  .home {
+    max-width: 610px;
+  }
+  .home-header {
+    min-height: 66px;
+  }
+  .home-hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+    padding-block: 38px 32px;
+  }
+  .home-intro h1 {
+    font-size: clamp(2.35rem, 9.8vw, 3.75rem);
+  }
+  .home-lead {
+    margin-top: 16px;
+    font-size: 1.05rem;
+  }
+  .home-actions {
+    margin-top: 20px;
+  }
+  .agenda-example {
+    padding: 17px clamp(20px, 7vw, 44px) 26px;
+  }
+  .agenda-example figcaption {
+    margin-bottom: 13px;
+  }
+  .agenda-sheet {
+    padding-top: 20px;
+  }
+  .home-guide ol {
+    grid-template-columns: 1fr;
+    gap: 22px;
+    margin-top: 22px;
+  }
+}
+@media (max-width: 480px) {
+  .home-actions {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .home-bot-link {
+    padding-inline: 4px;
+  }
+}

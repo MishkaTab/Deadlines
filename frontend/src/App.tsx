@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Calendar, Icon, Modal } from './components';
 import { Review } from './Review';
+import Home, { rememberReview } from './Home';
 import {
   api,
   ApiError,
@@ -295,63 +296,78 @@ export default function App() {
       setReplaying(false);
     }
   }
-  if (!data)
-    return (
-      <main className="welcome">
-        <div className="welcome-card panel">
-          <div className="brand">
-            <Icon name="bookmark" size={30} />
-            deadlines
+  if (!data) {
+    if (!ready || launch) {
+      return (
+        <main className="welcome">
+          <div className="welcome-card panel">
+            <div className="brand">
+              <Icon name="bookmark" size={30} />
+              deadlines
+            </div>
+            {!ready ? (
+              <p role="status">Загрузка дедлайнов…</p>
+            ) : (
+              launch && (
+                <>
+                  <h1>Вход в кабинет</h1>
+                  <p className="muted">
+                    Подтвердите, с каким аккаунтом Telegram открыть ваши задания.
+                  </p>
+                  {loginError && (
+                    <p role="alert" className="error">
+                      {loginError}
+                    </p>
+                  )}
+                  <button
+                    className="primary"
+                    onClick={() => void confirmLaunch()}
+                    disabled={pending}
+                  >
+                    Продолжить как {launch.name}
+                  </button>
+                </>
+              )
+            )}
           </div>
-          {!ready ? (
-            <p>Загрузка дедлайнов…</p>
+        </main>
+      );
+    }
+    return (
+      <Home
+        error={loginError}
+        actions={
+          demo ? (
+            <details className="home-profiles">
+              <summary className="home-primary">
+                Выбрать демо-профиль <Icon name="down" size={18} />
+              </summary>
+              {people.map(([key, name, role]) => (
+                <button key={key} className="person-choice" onClick={() => void login(key)}>
+                  <b>{name}</b>
+                  <span>{role}</span>
+                </button>
+              ))}
+            </details>
           ) : (
             <>
-              <h1>{demo ? 'Войти в демо' : 'Личный кабинет'}</h1>
-              <p className="muted">
-                {demo
-                  ? 'Выберите учебный профиль.'
-                  : launch
-                    ? 'Подтвердите, с каким аккаунтом Telegram открыть кабинет.'
-                    : 'Войдите через Telegram и выберите в боте чаты, из которых хотите получать дедлайны.'}
-              </p>
-              {loginError && (
-                <p role="alert" className="error">
-                  {loginError}
-                </p>
-              )}
-              {demo ? (
-                people.map(([key, name, role]) => (
-                  <button key={key} className="person-choice" onClick={() => void login(key)}>
-                    <b>{name}</b>
-                    <span>{role}</span>
-                  </button>
-                ))
-              ) : launch ? (
-                <button className="primary" onClick={() => void confirmLaunch()} disabled={pending}>
-                  Продолжить как {launch.name}
-                </button>
-              ) : (
-                <>
-                  <a
-                    className="primary"
-                    href="/api/auth/telegram"
-                    onClick={() => {
-                      if (location.hash === '#review') sessionStorage.setItem('open-review', '1');
-                    }}
-                  >
-                    Войти через Telegram
-                  </a>
-                  <a className="quiet" href="/api/bot/open?action=start">
-                    Открыть бота
-                  </a>
-                </>
-              )}
+              <a className="home-primary" href="/api/auth/telegram" onClick={rememberReview}>
+                <Icon name="send" size={19} />
+                Войти через Telegram
+              </a>
+              <a
+                className="home-bot-link"
+                href={loginError ? '/api/bot/open?action=start' : '/api/bot/open?action=add'}
+              >
+                {loginError ? 'Открыть кабинет в боте' : 'Подключить чат в боте'}
+                <Icon name="right" size={15} />
+              </a>
             </>
-          )}
-        </div>
-      </main>
+          )
+        }
+      />
     );
+  }
   const { me, tasks, subjects } = data,
     today = dayInZone(now, me.timezone),
     week = monday(today);
@@ -458,7 +474,7 @@ export default function App() {
             <h1>{names[view]}</h1>
             <p>
               {view === 'open'
-                ? 'Все учебные задачи в одном месте'
+                ? 'Проверенные задания из ваших чатов, по сроку сдачи.'
                 : view === 'done'
                   ? 'За последние 7 дней вы закрыли ' + recent + ' ' + pluralTasks(recent)
                   : 'Объявления из ваших чатов перед публикацией'}
