@@ -106,6 +106,7 @@ def main():
                         "edited_channel_post",
                         "my_chat_member",
                         "chat_member",
+                        "callback_query",
                     ],
                 },
             ),

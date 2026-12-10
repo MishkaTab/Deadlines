@@ -1,0 +1,43 @@
+{
+  "timestamp_utc": "2026-12-09T22:04:19.053Z",
+  "endpoint": "https://mcp.deepwiki.com/mcp",
+  "server": {
+    "name": "DeepWiki",
+    "version": "4.0.2"
+  },
+  "protocolVersion": "2025-03-26",
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "tools/call",
+    "params": {
+      "name": "ask_wiki_question",
+      "arguments": {
+        "repoName": "fastapi/fastapi",
+        "question": "Что вернёт FastAPI клиенту, если обработчик повторной публикации вызывает raise HTTPException(status_code=409, detail=\"Уже опубликовано\")? Продолжится ли выполнение обработчика? Ответь по-русски в двух предложениях."
+      }
+    }
+  },
+  "http_status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "_meta": {
+        "fastmcp": {
+          "wrap_result": true
+        }
+      },
+      "content": [
+        {
+          "text": "FastAPI вернёт клиенту HTTP 409 и JSON `{\"detail\":\"Уже опубликовано\"}`.  После `raise HTTPException(...)` выполнение обработчика не продолжится: запрос завершится и ошибка будет отправлена клиенту. \n\n## Notes\n\n\nWiki pages you might want to explore:\n- [Request Processing Pipeline (fastapi/fastapi)](/wiki/fastapi/fastapi#2.3)\n- [Error Handling and Validation (fastapi/fastapi)](/wiki/fastapi/fastapi#3.3)\n\nView this search on DeepWiki: https://deepwiki.com/search/124bb531-9fc0-4de5-9bfe-6e2ecfdf1b27\n",
+          "type": "text"
+        }
+      ],
+      "isError": false,
+      "structuredContent": {
+        "result": "FastAPI вернёт клиенту HTTP 409 и JSON `{\"detail\":\"Уже опубликовано\"}`.  После `raise HTTPException(...)` выполнение обработчика не продолжится: запрос завершится и ошибка будет отправлена клиенту. \n\n## Notes\n\n\nWiki pages you might want to explore:\n- [Request Processing Pipeline (fastapi/fastapi)](/wiki/fastapi/fastapi#2.3)\n- [Error Handling and Validation (fastapi/fastapi)](/wiki/fastapi/fastapi#3.3)\n\nView this search on DeepWiki: https://deepwiki.com/search/124bb531-9fc0-4de5-9bfe-6e2ecfdf1b27\n"
+      }
+    }
+  }
+}

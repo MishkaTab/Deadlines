@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorText, stamp, type Dashboard, type Draft, type Fields } from './model';
-import { Icon } from './components';
+import { Icon, Modal } from './components';
 
 const blank: Fields = {
   subject: '',
@@ -296,12 +296,19 @@ function Editor({
 export function Review({ data, onChange }: { data: Dashboard; onChange: (s: string) => void }) {
   const [drafts, setDrafts] = useState<Draft[] | null>(null),
     [error, setError] = useState('');
+  const [selection, setSelection] = useState<number[] | null>(null),
+    [dismissing, setDismissing] = useState(false),
+    [dismissError, setDismissError] = useState('');
+  const loadVersion = useRef(0);
   const load = useCallback(async () => {
+    const version = ++loadVersion.current;
     try {
-      setDrafts(await api<Draft[]>('/review'));
+      const current = await api<Draft[]>('/review');
+      if (version !== loadVersion.current) return;
+      setDrafts(current);
       setError('');
     } catch (e) {
-      setError(errorText(e));
+      if (version === loadVersion.current) setError(errorText(e));
     }
   }, []);
   useEffect(() => {
@@ -309,8 +316,74 @@ export function Review({ data, onChange }: { data: Dashboard; onChange: (s: stri
     const id = setInterval(() => void load(), 30000);
     return () => clearInterval(id);
   }, [load]);
+
+  async function dismissAll() {
+    if (!selection || dismissing) return;
+    setDismissing(true);
+    setDismissError('');
+    try {
+      const { dismissed } = await api<{ dismissed: number }>('/review/dismiss-all', 'POST', {
+        draft_ids: selection,
+      });
+      const processed = new Set(selection);
+      setDrafts((previous) => previous?.filter((draft) => !processed.has(draft.id)) ?? null);
+      setSelection(null);
+      onChange(`Отклонено объявлений: ${dismissed}.`);
+      void load();
+    } catch (e) {
+      setDismissError(errorText(e));
+    } finally {
+      setDismissing(false);
+    }
+  }
   return (
     <section className="review-list">
+      {drafts && (
+        <div className="review-toolbar">
+          <span>
+            Объявлений на проверке: <b>{drafts.length}</b>
+          </span>
+          <button
+            className="secondary dismiss-all"
+            disabled={drafts.length === 0 || dismissing}
+            onClick={() => {
+              setSelection(drafts.map((draft) => draft.id));
+              setDismissError('');
+            }}
+          >
+            Отклонить все
+          </button>
+        </div>
+      )}
+      {selection && (
+        <Modal
+          title="Отклонить все объявления?"
+          close={() => {
+            if (!dismissing) setSelection(null);
+          }}
+        >
+          <p>
+            Объявлений к отклонению: <b>{selection.length}</b>. Они будут убраны из очереди проверки.
+          </p>
+          {dismissError && (
+            <p role="alert" className="error">
+              {dismissError}
+            </p>
+          )}
+          <div className="actions">
+            <button className="secondary" disabled={dismissing} onClick={() => setSelection(null)}>
+              Отмена
+            </button>
+            <button
+              className="primary confirm-dismiss"
+              disabled={dismissing}
+              onClick={() => void dismissAll()}
+            >
+              {dismissing ? 'Отклоняем…' : 'Отклонить все'}
+            </button>
+          </div>
+        </Modal>
+      )}
       {error && (
         <p className="error" role="alert">
           {error} <button onClick={() => void load()}>Повторить</button>

@@ -227,6 +227,7 @@ def test_owner_registers_private_menu_and_webhook(bot, monkeypatch, failed, caps
                     "edited_channel_post",
                     "my_chat_member",
                     "chat_member",
+                    "callback_query",
                 ],
             },
         )
@@ -288,6 +289,82 @@ def share_chat(bot, chat, seq, user=9101, picker=1):
     return deliver(bot, packet).json()
 
 
+@pytest.mark.parametrize(
+    ("picker", "mode", "role", "result"),
+    [
+        (1, "chat", "member", "подключён"),
+        (3, "admin", "creator", "подключён"),
+        (3, "admin", "member", "доступна администраторам"),
+    ],
+)
+def test_pending_connection_buttons(
+    bot, chat_roles, monkeypatch, picker, mode, role, result
+):
+    chat = -225
+    acknowledgements = []
+    monkeypatch.setattr(
+        "server.bot.telegram",
+        lambda method, **params: acknowledgements.append(
+            (method, params["callback_query_id"])
+        ),
+    )
+    cabinet = {
+        "text": "Открыть кабинет",
+        "web_app": {"url": "https://study.example/?from=bot"},
+    }
+    pending = share_chat(bot, chat, 870, picker=picker)
+    cabinet_row, retry_row = pending["reply_markup"]["inline_keyboard"]
+    assert cabinet_row == [cabinet]
+    assert retry_row == [
+        {"text": "Проверить подключение", "callback_data": f"{mode}_{chat}"}
+    ]
+    # The URL in previously delivered messages still gives the new keyboard.
+    legacy = deliver(bot, dm(f"/start {mode}_{chat}", 871)).json()
+    assert legacy["reply_markup"] == pending["reply_markup"]
+    message = dm("", 870)["message"]
+    sender = message.pop("from")
+    message["from"] = {"id": 700, "is_bot": True}
+    query = {
+        "id": "first",
+        "message": message,
+        "from": sender,
+        "data": retry_row[0]["callback_data"],
+    }
+    packet = {"update_id": 872, "callback_query": query}
+    wrong_sender = {**query, "from": {**sender, "id": 9102}}
+    assert deliver(bot, {**packet, "callback_query": wrong_sender}).json() == {
+        "status": "ignored"
+    }
+    assert deliver(
+        bot, {**packet, "callback_query": {**query, "data": "other"}}
+    ).json() == {"status": "ignored"}
+    waiting = deliver(bot, packet).json()
+    assert (
+        waiting["method"] == "editMessageText"
+        and waiting["message_id"] == message["message_id"]
+    )
+    assert (
+        waiting["chat_id"] == sender["id"] and "ожидает подключения" in waiting["text"]
+    )
+    assert waiting["reply_markup"] == pending["reply_markup"]
+    assert deliver(bot, packet).json() == {"status": "duplicate"}
+    chat_roles[chat, 700] = "administrator"
+    chat_roles[chat, sender["id"]] = role
+    checked = deliver(
+        bot, {"update_id": 873, "callback_query": {**query, "id": "second"}}
+    ).json()
+    assert checked["method"] == "editMessageText" and result in checked["text"]
+    url = checked["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"]
+    assert url == cabinet["web_app"]["url"] + (
+        "&view=review" if role == "creator" else ""
+    )
+    assert [cabinet] in checked["reply_markup"]["inline_keyboard"]
+    assert acknowledgements == [
+        ("answerCallbackQuery", "first"),
+        ("answerCallbackQuery", "second"),
+    ]
+
+
 def sign_in_registered(bot, user):
     cookie = secrets.token_urlsafe()
     with db() as cur:
@@ -312,6 +389,36 @@ def post_assignment(bot, chat, seq):
             },
         },
     ).json()
+
+
+def test_dismiss_all_checks_each_chat_and_only_dismisses_confirmed_drafts(
+    bot, chat_roles, approve_message
+):
+    a, b, other = -1201, -1202, -1203
+    for i, (chat, owner) in enumerate([(a, 9101), (b, 9101), (other, 9102)]):
+        chat_roles[chat, 700] = chat_roles[chat, owner] = "administrator"
+        share_chat(bot, chat, 901 + i, user=owner)
+        assert post_assignment(bot, chat, 904 + i)["status"] == "review"
+    sign_in_registered(bot, 9102)
+    foreign = bot.get("/api/review").json()[0]["id"]
+    sign_in_registered(bot, 9101)
+    post_assignment(bot, a, 907)
+    snapshot = [d["id"] for d in bot.get("/api/review").json()]
+    assert len(snapshot) == 3
+    approve_message(bot, 907)
+    post_assignment(bot, a, 908)
+    endpoint = "/api/review/dismiss-all"
+    payload = {"draft_ids": [*snapshot, foreign]}
+    chat_roles[b, 9101] = "member"
+    assert bot.post(endpoint, json=payload).status_code == 403
+    chat_roles[b, 9101] = "administrator"
+    assert {d["message_id"] for d in bot.get("/api/review").json()} == {904, 905, 908}
+    assert bot.post(endpoint, json=payload).json() == {"dismissed": 2}
+    assert bot.post(endpoint, json=payload).json() == {"dismissed": 0}
+    assert [d["message_id"] for d in bot.get("/api/review").json()] == [908]
+    assert [t["message_id"] for t in bot.get("/api/dashboard").json()["tasks"]] == [907]
+    sign_in_registered(bot, 9102)
+    assert [d["id"] for d in bot.get("/api/review").json()] == [foreign]
 
 
 def test_personal_feed_and_forwarded_admin_link(bot, chat_roles, approve_message):
@@ -437,3 +544,90 @@ def test_subscription_does_not_grant_other_legacy_chat(bot, monkeypatch, chat_ro
     sign_in_registered(bot, 9101)
     assert [s["chat_id"] for s in bot.get("/api/dashboard").json()["sources"]] == [-301]
     assert [d["message_id"] for d in bot.get("/api/review").json()] == [861]
+
+
+def login_code(bot, update, command="/login", account=9101):
+    packet = dm(command, update, account)
+    answer = deliver(bot, packet).json()
+    copy_row, site_row = answer["reply_markup"]["inline_keyboard"]
+    code = copy_row[0]["copy_text"]["text"]
+    assert (
+        code in answer["text"]
+        and site_row[0]["url"] == "https://study.example/?login=code"
+    )
+    assert answer["chat_id"] == account
+    assert deliver(bot, packet).json() == {"status": "duplicate"}
+    return code
+
+
+def test_bot_code_private_issue_rotation_and_single_use(bot, chat_roles):
+    chat_roles[-230, 700] = chat_roles[-230, 9101] = "administrator"
+    share_chat(bot, -230, 950)
+    with db() as cur:
+        cur.execute("SELECT id FROM users WHERE telegram_id=9101")
+        previous = cur.fetchone()["id"]
+    group_command = dm("/login", 951)
+    group_command["message"]["chat"] = {"id": -230, "type": "supergroup"}
+    assert deliver(bot, group_command).json() == {"status": "ignored"}
+    spoof = dm("/login", 952)
+    spoof["message"]["from"]["id"] = 99999
+    assert deliver(bot, spoof).json() == {"status": "ignored"}
+    assert (
+        bot.get("/api/bot/open?action=login", follow_redirects=False)
+        .headers["location"]
+        .endswith("?start=login")
+    )
+    old = login_code(bot, 953)
+    current = login_code(bot, 954, "/start login")
+    url = "/api/auth/bot-code"
+    assert bot.post(url, json={"code": current}).status_code == 403
+    headers = {"X-Sroki-Request": "1"}
+    assert bot.post(url, json={"code": old}, headers=headers).status_code == 401
+    with db() as cur:
+        cur.execute("SELECT lookup,proof FROM bot_login_codes")
+        assert all(len(v) == 64 for v in cur.fetchone().values())
+    value = current.lower().replace("-", " ")
+
+    def once(_):
+        with TestClient(app, base_url="https://study.example", headers=headers) as c:
+            reply = c.post(url, json={"code": value})
+            if reply.is_success:
+                assert (
+                    "HttpOnly" in reply.headers["set-cookie"]
+                    and "Secure" in reply.headers["set-cookie"]
+                )
+                me = c.get("/api/dashboard").json()["me"]
+                assert me["user_id"] == previous and me["role"] == "reviewer"
+            return reply.status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(once, range(2))) == [200, 401]
+    assert bot.get("/api/dashboard").status_code == 401
+
+
+def test_bot_code_expiry_attempts_and_new_account(bot):
+    url = "/api/auth/bot-code"
+    bot.headers["X-Sroki-Request"] = "1"
+    code = login_code(bot, 960)
+    wrong = code[:-1] + ("A" if code[-1] != "A" else "B")
+    for _ in range(5):
+        assert bot.post(url, json={"code": wrong}).status_code == 401
+    assert bot.post(url, json={"code": code}).status_code == 401
+    code = login_code(bot, 961)
+    with db() as cur:
+        cur.execute("UPDATE bot_login_codes SET expires=now() - interval '1 second'")
+    assert bot.post(url, json={"code": code}).status_code == 401
+    new = login_code(bot, 962)
+    answer = bot.post(url, json={"code": new, "embedded": True})
+    assert answer.status_code == 200 and "Partitioned" in answer.headers["set-cookie"]
+    dashboard = bot.get("/api/dashboard").json()
+    assert dashboard["me"]["role"] == "student" and dashboard["sources"] == []
+
+
+def test_bot_code_disabled_in_demo(browser):
+    assert (
+        browser()
+        .post("/api/auth/bot-code", json={"code": "TEST-TEST-TEST"})
+        .status_code
+        == 404
+    )

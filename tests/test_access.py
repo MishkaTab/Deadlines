@@ -70,6 +70,10 @@ def test_student_review_and_csrf(browser):
         == 403
     )
     assert student.post(f"/api/review/{draft}/dismiss").status_code == 403
+    assert (
+        student.post("/api/review/dismiss-all", json={"draft_ids": [draft]}).status_code
+        == 403
+    )
     assert student.post("/api/demo/ingest", json={}).status_code == 403
     assert client().get("/api/dashboard").status_code == 401
     assert TestClient(app).post("/api/demo/login/anna").status_code == 403

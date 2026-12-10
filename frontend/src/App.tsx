@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessPage, Brand, Calendar, Icon, Modal } from './components';
 import { Review } from './Review';
+import CodeLogin from './CodeLogin';
 import Home, { rememberReview } from './Home';
 import {
   api,
@@ -40,7 +41,7 @@ const signInErrors: Record<string, string> = {
   provider: 'Telegram не завершил авторизацию. Попробуйте снова или откройте кабинет через бота.',
   network: 'Сайт не дождался ответа Telegram. Попробуйте снова или откройте кабинет через бота.',
   identity:
-    'Не удалось проверить подтверждение Telegram. Откройте кабинет через бота или начните новый вход.',
+    'Не удалось подтвердить вход через Telegram. Запросите у бота код для входа.',
 };
 export default function App() {
   const [data, setData] = useState<Dashboard | null>(null),
@@ -118,6 +119,7 @@ export default function App() {
       const cfg = await api<{ demo: boolean }>('/config');
       setDemo(cfg.demo);
       const query = new URLSearchParams(location.search);
+      if (!cfg.demo && query.get('login') === 'code') return;
       if (!cfg.demo && query.get('from') === 'bot') {
         const raw = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');
         if (query.get('view') === 'review') sessionStorage.setItem('open-review', '1');
@@ -297,6 +299,9 @@ export default function App() {
     }
   }
   if (!data) {
+    if (ready && !demo && new URLSearchParams(location.search).get('login') === 'code') {
+      return <CodeLogin onSignedIn={() => window.location.replace(location.pathname)} />;
+    }
     if (!ready || launch) {
       return (
         <AccessPage>
@@ -317,6 +322,7 @@ export default function App() {
                 <button className="primary" onClick={() => void confirmLaunch()} disabled={pending}>
                   Продолжить как {launch.name}
                 </button>
+                <a href="/?login=code" className="quiet">Войти по коду из бота</a>
               </>
             )
           )}
@@ -341,9 +347,9 @@ export default function App() {
             </details>
           ) : (
             <>
-              <a className="home-primary" href="/api/auth/telegram" onClick={rememberReview}>
+              <a className="home-primary" href="/?login=code" onClick={rememberReview}>
                 <Icon name="send" size={19} />
-                Войти через Telegram
+                Войти по коду из бота
               </a>
               <a
                 className="home-bot-link"

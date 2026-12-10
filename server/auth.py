@@ -16,6 +16,7 @@ from .chats import bot_link, refresh_subscriptions
 from .db import db, demo, registered_user, telegram_membership
 
 from .miniapp import LAUNCH_TTL, verified_launch
+from .login_codes import redeem_code
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -101,7 +102,7 @@ def config():
 
 @router.get("/bot/open")
 def open_bot(action: str = "add"):
-    if demo() or action not in {"add", "admin", "start"}:
+    if demo() or action not in {"add", "admin", "start", "login"}:
         raise HTTPException(404, "Страница не найдена.")
     return RedirectResponse(bot_link(action))
 
@@ -142,6 +143,36 @@ def logout(request: Request, response: Response):
 class MiniAppLaunch(BaseModel):
     embedded: bool = False
     init_data: str = Field(min_length=1, max_length=16384)
+
+
+class BotLogin(BaseModel):
+    code: str = Field(min_length=1, max_length=64)
+    embedded: bool = False
+
+
+@router.post("/auth/bot-code")
+def bot_code_login(body: BotLogin, request: Request, response: Response):
+    if demo():
+        raise HTTPException(404, "В демо выберите учебный профиль.")
+    with db() as cur:
+        identity = redeem_code(cur, body.code)
+        if identity:
+            account = identity["telegram_id"]
+            user = registered_user(cur, account, identity["display_name"])
+            group = telegram_membership(cur, account)
+            session(
+                cur,
+                request,
+                response,
+                group["group_id"] if group else None,
+                user,
+                embedded=body.embedded or "tg_sid" in request.cookies,
+            )
+            return {"ok": True}
+    # Wrong attempts must commit before FastAPI handles the error.
+    raise HTTPException(
+        401, "Код не подошёл. Проверьте его или запросите новый у бота командой /login."
+    )
 
 
 @router.post("/auth/miniapp/preview")
@@ -333,7 +364,8 @@ def finish_login(request: Request, state: str = "", code: str = "", error: str =
         return failure("network")
     except httpx.HTTPStatusError:
         return failure("provider")
-    except (jwt.PyJWTError, ValueError, TypeError, KeyError):
+    except (jwt.PyJWTError, ValueError, TypeError, KeyError) as exc:
+        log.warning("Telegram identity validation error: %s", type(exc).__name__)
         return failure("identity")
     with db() as cur:
         if attempt["invite_digest"]:

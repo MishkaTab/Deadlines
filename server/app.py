@@ -74,6 +74,10 @@ async def protect_requests(request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def invalid(request, exc):
+    if request.url.path == "/api/auth/bot-code":
+        return JSONResponse(
+            {"detail": "Введите код из личного сообщения бота deadlines."}, 422
+        )
     return JSONResponse(
         {"detail": "Проверьте поля задания: предмет, название, дату и время."}, 422
     )
@@ -241,14 +245,7 @@ def pending(cur, request, draft):
     entry = cur.fetchone()
     if not entry:
         raise HTTPException(404, "Черновик не найден.")
-    if entry["managed"]:
-        role, _ = verify_chat(
-            cur, me["user_id"], entry["telegram_id"], entry["chat_id"], admin_only=True
-        )
-        if role != "reviewer":
-            raise HTTPException(
-                403, "Telegram не подтвердил права администратора этого чата."
-            )
+    verify_review_rights(cur, me["user_id"], entry)
     group = entry["group_id"]
     lock_group(cur, group)
     cur.execute(
@@ -264,6 +261,57 @@ def pending(cur, request, draft):
             409, "Объявление уже обработано или изменилось. Обновите очередь."
         )
     return group, row["message_id"]
+
+
+def verify_review_rights(cur, user, source):
+    if source["managed"]:
+        role, _ = verify_chat(
+            cur, user, source["telegram_id"], source["chat_id"], admin_only=True
+        )
+        if role != "reviewer":
+            raise HTTPException(
+                403, "Telegram не подтвердил права администратора этого чата."
+            )
+
+
+class DismissQueue(BaseModel):
+    draft_ids: list[int] = Field(min_length=1)
+
+
+@app.post("/api/review/dismiss-all")
+def dismiss_all(body: DismissQueue, request: Request):
+    with db() as cur:
+        user = member(cur, request, True)["user_id"]
+        cur.execute(
+            """SELECT DISTINCT s.id,s.group_id,s.chat_id,s.managed,u.telegram_id
+               FROM review_drafts d JOIN messages m ON m.id=d.message_id
+               JOIN sources s ON s.id=m.source_id JOIN source_access x ON x.source_id=s.id
+               JOIN users u ON u.id=x.user_id
+               WHERE d.id=ANY(%s) AND d.status='pending' AND x.user_id=%s AND x.can_review
+               ORDER BY s.chat_id""",
+            (body.draft_ids, user),
+        )
+        sources = cur.fetchall()
+        # Match the chat-then-group lock order used by ingestion and publication.
+        for source in sources:
+            verify_review_rights(cur, user, source)
+        for group in sorted({s["group_id"] for s in sources}):
+            lock_group(cur, group)
+        cur.execute(
+            """UPDATE review_drafts d SET status='dismissed'
+               FROM messages m JOIN sources s ON s.id=m.source_id
+               JOIN source_access x ON x.source_id=s.id
+               WHERE d.message_id=m.id AND d.status='pending' AND d.id=ANY(%s)
+               AND x.user_id=%s AND x.can_review
+               AND ((NOT s.managed AND s.id=ANY(%s)) OR (s.managed AND s.id=ANY(%s)))""",
+            (
+                body.draft_ids,
+                user,
+                [s["id"] for s in sources if not s["managed"]],
+                [s["id"] for s in sources if s["managed"]],
+            ),
+        )
+        return {"dismissed": cur.rowcount}
 
 
 @app.post("/api/review/{draft}/publish")

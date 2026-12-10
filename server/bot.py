@@ -1,4 +1,4 @@
-"""Private Telegram bot commands. Telegram executes sendMessage in the webhook reply."""
+"""Private Telegram commands and connection checks delivered through the webhook."""
 
 import os
 import re
@@ -12,14 +12,17 @@ from .chats import (
     bot_link,
     membership_event,
     refresh_subscriptions,
+    telegram,
     verify_chat,
 )
 from .db import registered_user
 from .deadlines import cutoff
 from .ingest import command_name, ingest
+from .login_codes import issue_code
 
 COMMANDS = {
     "start": "Открыть личный кабинет",
+    "login": "Получить код для входа на сайт",
     "addchat": "Подключить группу или канал",
     "admin": "Получить админскую ссылку на чат",
     "deadlines": "Мои ближайшие дедлайны",
@@ -109,31 +112,40 @@ def chat_picker(admin):
 
 
 def website(review=False):
-    return {
-        "inline_keyboard": [
+    url = os.environ["PUBLIC_ORIGIN"].rstrip("/") + "/?from=bot"
+    rows = [[{"text": "Открыть кабинет", "web_app": {"url": url}}]]
+    if review:
+        rows.insert(
+            0,
             [
                 {
-                    "text": "Открыть очередь проверки" if review else "Открыть кабинет",
-                    "web_app": {
-                        "url": os.environ["PUBLIC_ORIGIN"].rstrip("/")
-                        + ("/?from=bot&view=review" if review else "/?from=bot")
-                    },
+                    "text": "Открыть очередь проверки",
+                    "web_app": {"url": url + "&view=review"},
                 }
-            ]
-        ]
-    }
+            ],
+        )
+    return {"inline_keyboard": rows}
 
 
 def connect(cur, user, account, chat, admin):
     role, title = verify_chat(cur, user, account, chat, admin_only=admin)
     if role == "pending":
         setup = bot_link(f"admin_{chat}")
-        retry = setup if admin else bot_link(f"chat_{chat}")
         name = bot_identity()["username"]
+        markup = website()
+        markup["inline_keyboard"].append(
+            [
+                {
+                    "text": "Проверить подключение",
+                    "callback_data": f"{'admin' if admin else 'chat'}_{chat}",
+                }
+            ]
+        )
         return (
-            f"Попросите администратора добавить @{name} в чат и назначить администратором. "
-            f"Затем он может открыть ссылку настройки:\n{setup}\n\nПосле этого нажмите «Проверить подключение».",
-            {"inline_keyboard": [[{"text": "Проверить подключение", "url": retry}]]},
+            f"Чат ожидает подключения. Попросите администратора добавить @{name} в чат и назначить администратором. "
+            f"Ссылка настройки для администратора:\n{setup}\n\n"
+            "Кабинет можно открыть уже сейчас. Когда бот получит права, нажмите «Проверить подключение».",
+            markup,
         )
     if role == "outside":
         return (
@@ -170,18 +182,17 @@ def handle_update(cur, update):
         if kind in update:
             membership_event(cur, update[kind], own=kind == "my_chat_member")
             return {"status": "updated"}
-    message = update.get("message")
+    callback = update.get("callback_query")
+    if callback is not None and not isinstance(callback, dict):
+        return {"status": "ignored"}
+    message = callback.get("message") if callback is not None else update.get("message")
     if (
         not isinstance(message, dict)
         or message.get("chat", {}).get("type") != "private"
     ):
-        return ingest(cur, update)
-    command = command_name(message.get("text"))
-    shared = message.get("chat_shared", {})
-    if not command and not shared:
-        return {"status": "ignored"}
+        return {"status": "ignored"} if callback is not None else ingest(cur, update)
     account = message["chat"].get("id")
-    sender = message.get("from")
+    sender = (callback if callback is not None else message).get("from")
     if (
         type(account) is not int
         or not 0 < account < 2**63
@@ -190,6 +201,34 @@ def handle_update(cur, update):
         or sender["id"] != account
         or sender.get("is_bot") is not False
     ):
+        return {"status": "ignored"}
+    if callback is not None:
+        command = ""
+        shared = {}
+        arg = callback.get("data")
+        if (
+            not isinstance(callback.get("id"), str)
+            or not callback["id"]
+            or type(message.get("message_id")) is not int
+            or message["message_id"] <= 0
+        ):
+            return {"status": "ignored"}
+    else:
+        command = command_name(message.get("text"))
+        shared = message.get("chat_shared", {})
+        if not command and not shared:
+            return {"status": "ignored"}
+        arg = (
+            message.get("text", "").partition(" ")[2].strip()
+            if command == "start"
+            else ""
+        )
+    link = (
+        re.fullmatch(r"(admin|chat)_(-[1-9][0-9]{0,15})", arg)
+        if isinstance(arg, str)
+        else None
+    )
+    if callback is not None and (not link or int(link[2]) <= -(2**52)):
         return {"status": "ignored"}
     update_id = update.get("update_id")
     if type(update_id) is not int or not 0 <= update_id < 2**63:
@@ -202,12 +241,30 @@ def handle_update(cur, update):
     if not cur.fetchone():
         return {"status": "duplicate"}
 
-    arg = (
-        message.get("text", "").partition(" ")[2].strip() if command == "start" else ""
-    )
-    link = re.fullmatch(r"(admin|chat)_(-[1-9][0-9]{0,15})", arg)
+    if callback is not None:
+        telegram(
+            "answerCallbackQuery",
+            callback_query_id=callback["id"],
+            text="Проверяю права в Telegram…",
+        )
     markup = website()
-    if command in {"start", "admin", "addchat"} or shared:
+    if command == "login" or (command == "start" and arg == "login"):
+        name = " ".join(
+            s for s in (sender.get("first_name"), sender.get("last_name")) if s
+        )
+        code = issue_code(cur, account, name)
+        origin = os.environ["PUBLIC_ORIGIN"].rstrip("/")
+        text = (
+            f"Ваш код для входа в deadlines:\n\n{code}\n\n"
+            f"Введите его на {origin} в течение 5 минут. Код предназначен только для вас."
+        )
+        markup = {
+            "inline_keyboard": [
+                [{"text": "Скопировать код", "copy_text": {"text": code}}],
+                [{"text": "Ввести код на сайте", "url": origin + "/?login=code"}],
+            ]
+        }
+    elif command in {"start", "admin", "addchat"} or shared or link:
         name = " ".join(
             s for s in (sender.get("first_name"), sender.get("last_name")) if s
         )
@@ -223,6 +280,8 @@ def handle_update(cur, update):
                     return {"status": "ignored"}
                 admin = picker[2]
             text, markup = connect(cur, user, account, chat, admin)
+            if callback is not None:
+                text = f"Результат проверки\n\n{text}"
             if shared.get("title"):
                 cur.execute(
                     "UPDATE chat_subscriptions SET selected_title=%s WHERE user_id=%s AND chat_id=%s",
@@ -239,6 +298,7 @@ def handle_update(cur, update):
         else:
             text = (
                 "Добро пожаловать в deadlines! Ваш личный кабинет готов.\n\n"
+                "/login — получить одноразовый код для входа на сайт.\n"
                 "/addchat — выбрать группу или канал. Можно добавить несколько.\n"
                 "/admin — получить ссылку администратора чата.\n/deadlines — посмотреть ближайшие сроки."
             )
@@ -248,10 +308,13 @@ def handle_update(cur, update):
         text = f"Ваш Telegram ID: {account}"
     else:
         text = "\n".join(f"/{name} — {detail}" for name, detail in COMMANDS.items())
-    return {
+    reply = {
         "method": "sendMessage",
         "chat_id": account,
         "text": text,
         "link_preview_options": {"is_disabled": True},
         "reply_markup": markup,
     }
+    if callback is not None:
+        reply.update(method="editMessageText", message_id=message["message_id"])
+    return reply

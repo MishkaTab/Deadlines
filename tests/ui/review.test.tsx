@@ -1,47 +1,48 @@
 import { expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Review } from '../../frontend/src/Review';
 import type { Dashboard, Draft } from '../../frontend/src/model';
 
-it('validates the date on each selected split row and submits the entered local dates together', async () => {
-  const draft: Draft = {
-    id: 1,
-    has_existing: false,
-    reason: 'Уточните сроки.',
-    body: '📚 До понедельника подготовить схему и отчёт',
-    label: 'ИВТ · Тема №12',
-    thread_id: 12,
-    topic_name: null,
-    sent_at: '2026-11-29T10:00:00Z',
-    link: null,
-    message_id: 51,
-    fields: [
-      {
-        subject: 'Программирование',
-        title: 'Схема',
-        date_is_approximate: true,
-        entities: [{ label: 'DATE', text: 'понедельника', start: 5, end: 17 }],
-        description: '',
-        due_date: '2026-11-30',
-        due_time: null,
-        target: null,
-        revision: null,
-      },
-    ],
-  };
-  const data: Dashboard = {
-    subjects: [],
-    tasks: [],
-    sources: [],
-    now: draft.sent_at,
-    me: {
-      name: 'Алина',
-      role: 'reviewer',
-      group_name: 'ИВТ',
-      timezone: 'Europe/Moscow',
-      user_id: 1,
+const draft: Draft = {
+  id: 1,
+  has_existing: false,
+  reason: 'Уточните сроки.',
+  body: '📚 До понедельника подготовить схему и отчёт',
+  label: 'ИВТ · Тема №12',
+  thread_id: 12,
+  topic_name: null,
+  sent_at: '2026-11-29T10:00:00Z',
+  link: null,
+  message_id: 51,
+  fields: [
+    {
+      subject: 'Программирование',
+      title: 'Схема',
+      date_is_approximate: true,
+      entities: [{ label: 'DATE', text: 'понедельника', start: 5, end: 17 }],
+      description: '',
+      due_date: '2026-11-30',
+      due_time: null,
+      target: null,
+      revision: null,
     },
-  };
+  ],
+};
+const data: Dashboard = {
+  subjects: [],
+  tasks: [],
+  sources: [],
+  now: draft.sent_at,
+  me: {
+    name: 'Алина',
+    role: 'reviewer',
+    group_name: 'ИВТ',
+    timezone: 'Europe/Moscow',
+    user_id: 1,
+  },
+};
+
+it('validates the date on each selected split row and submits the entered local dates together', async () => {
   const posted = vi.fn(),
     finished = vi.fn();
   vi.stubGlobal(
@@ -91,6 +92,46 @@ it('validates the date on each selected split row and submits the entered local 
       ['2026-12-01', null],
       ['2026-12-04', '18:15'],
     ]);
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+  }
+});
+
+
+it('confirms the displayed queue, supports cancellation, and retries a failed dismissal', async () => {
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
+  const drafts = [draft, { ...draft, id: 2 }];
+  const send = vi.fn()
+    .mockResolvedValueOnce(Response.json({ detail: 'Временная ошибка' }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ dismissed: 2 }));
+  const onChange = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    if (url === '/api/review/dismiss-all') {
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(init.body as string)).toEqual({ draft_ids: [1, 2] });
+      return send();
+    }
+    return Response.json(send.mock.calls.length === 2 ? [] : drafts);
+  }));
+  try {
+    render(<Review data={data} onChange={onChange} />);
+    const open = await screen.findByRole('button', { name: 'Отклонить все' });
+    fireEvent.click(open);
+    const dialog = screen.getByRole('dialog', { name: 'Отклонить все объявления?' });
+    expect(dialog.textContent).toContain('Объявлений к отклонению: 2');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отмена' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    const confirm = within(screen.getByRole('dialog')).getByRole('button', { name: 'Отклонить все' });
+    fireEvent.click(confirm);
+    expect((await screen.findByRole('alert')).textContent).toContain('Временная ошибка');
+    fireEvent.click(confirm);
+    await screen.findByText('Очередь пуста');
+    expect(onChange).toHaveBeenCalledWith('Отклонено объявлений: 2.');
+    expect((open as HTMLButtonElement).disabled).toBe(true);
   } finally {
     cleanup();
     vi.unstubAllGlobals();
