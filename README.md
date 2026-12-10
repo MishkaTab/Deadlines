@@ -2,7 +2,7 @@
 
 Студентам приходится искать задания и переносы сроков в нескольких чатах Telegram. В deadlines студент выбирает свои учебные чаты и видит одобренные задания в одном календаре. У каждого задания есть срок и исходное объявление, а отметка о выполнении у каждого студента своя.
 
-[Открыть сайт](https://banked-urging-grass.ngrok-free.dev/) · [Открыть Telegram-бота](https://t.me/deadlines_mai_bot) · [Финальная презентация, 6 слайдов](frontend/public/defense.html)
+[Открыть сайт](https://banked-urging-grass.ngrok-free.dev/) · [Открыть Telegram-бота](https://t.me/deadlines_mai_bot) · [Финальная презентация, 5 слайдов](frontend/public/defense.html)
 
 ## От сообщения до дедлайна
 
